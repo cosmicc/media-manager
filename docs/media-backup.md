@@ -73,6 +73,13 @@ timer is installed. Existing production-array monitoring remains independent.
 Fresh configurations leave media backup disabled until explicit registration and
 enablement. Existing deployments are not automatically migrated or run.
 
+`backup-status` reads local configuration and cached reports without probing or
+changing disks. If it reports `No module named 'maintenance'`, the installed
+helper has the earlier module-resolution defect; this does not establish that
+registration is missing. The corrected helper exposes its running coordinator to
+the backup modules under that name. Upgrade both helper bundles to v3.2 or later,
+outside active maintenance; no configuration or journal reset is needed.
+
 ## Migrate the existing v1.3 installation
 
 1. Check both hosts' maintenance status is inactive. Let any standalone transfer
