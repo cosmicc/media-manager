@@ -1,6 +1,6 @@
 # SnapRAID maintenance across two servers
 
-Torrent Guard v2.1 supports **OMV on a separate server from Docker**. Sonarr,
+media-manager v2.1 supports **OMV on a separate server from Docker**. Sonarr,
 Radarr and Guard run on the Docker host and access OMV media shares over NFS.
 Downloads are outside SnapRAID, so qBittorrent can continue downloading.
 
@@ -52,7 +52,7 @@ protected array. Keep updates/recreation outside active maintenance.
 
 ## Pausing scheduled routines
 
-For array maintenance such as mergerfs rebalancing, disable **Torrent Guard
+For array maintenance such as mergerfs rebalancing, disable **media-manager
 coordinated SnapRAID maintenance** in OMV Scheduled Jobs and apply the change.
 This prevents future coordinator launches; it does not stop an already running
 job. Before touching the array, confirm the coordinator is inactive with
@@ -348,7 +348,7 @@ hosts before relying on the maintenance guarantee.
 
 These uninstallers cover both the installers above and the **manual v2.1 steps
 1–3**, including partially completed setup. No installer receipt is required.
-They remove only dedicated maintenance artifacts, not Torrent Guard itself.
+They remove only dedicated maintenance artifacts, not media-manager itself.
 
 First disable any every-minute coordinator job in **OMV → Scheduled Jobs**.
 Finish/recover any active maintenance and verify that Sonarr/Radarr are back in
@@ -401,3 +401,22 @@ configuration pointing at normal administrator keys stop removal for review.
 There is no force-delete override. Repeat uninstalls tolerate already absent
 artifacts. After removing setup on **both hosts**, run the master installer on media and then OMV for fresh
 configuration and a new OMV key. OMV setup reuses/enables a matching disabled coordinator job.
+
+## Weekly USB media backup
+
+Optional v3.0 [media backup](media-backup.md) extends new daily session plans with
+Thursday `media_backup` after sync, optional weekly/catch-up scrub and required
+production observations. It does not depend on scrub. Keep writers stopped through
+the worker's confirmed termination and final health checks; old active plans stay
+unchanged. A USB-only failure records failure but permits original-state restoration
+when production storage is freshly healthy. A possibly live worker or uncertain
+production storage retains the hold. Manual/retry backups use a new coordinated
+hold and leave Thursday independent. See the guide before using generic retry on
+a session containing an interrupted USB worker.
+
+The first weekly backup slot of each month (Thursday by default) freezes a monthly
+size/timestamp verification plan. It follows copying in the same worker/app hold
+before final SMART/reports, reaping, normal unmount and standby. Power-only failures
+do not turn a completed backup into failure; pending writers and uncertain
+production storage still withhold restoration. Daily USB SMART is non-waking by
+default. Read [USB power and verification](media-backup-power.md) before changes.

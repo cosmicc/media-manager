@@ -86,3 +86,11 @@ pause scheduled sync/scrub. Installation/removal refuses a busy monitor lock;
 retry after its short check finishes. Maintenance-only OMV uninstall removes
 the recognized watcher cron file and private watcher state, preserving SMART
 history, script backups and all array data.
+
+## Separate USB backup health
+
+The [weekly media backup](media-backup.md) has independent USB SMART, thermal
+protection and a 07:00 Eastern health check. USB incidents do not authorize or
+block production sync/scrub by themselves. Production array/source uncertainty
+still retains maintenance holds. Do not add the backup disk to array inventory
+or let USB baseline acknowledgement clear production SMART history.

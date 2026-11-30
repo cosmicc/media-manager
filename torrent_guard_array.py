@@ -1,4 +1,4 @@
-"""Torrent Guard array safety and SMART observation for the privileged OMV helper.
+"""media-manager array safety and SMART observation for the privileged OMV helper.
 
 Only fixed read-only commands run here. Private history is kept outside the
 array; device identity, incomplete observations and bad health stay explicit.
@@ -25,7 +25,7 @@ DIFF_KEYS = ('equal', 'added', 'removed', 'updated', 'moved', 'copied', 'restore
 APP_ID = 0x54474148
 WATCH_CRON = '/etc/cron.d/torrent-guard-array-watch'
 WATCH_DIRECTORY = Path('/var/lib/torrent-guard-array-watch')
-WATCH_SCHEDULE = ('# Torrent Guard independent array accessibility monitor\n'
+WATCH_SCHEDULE = ('# media-manager independent array accessibility monitor\n'
                   'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
                   '* * * * * root /usr/local/sbin/torrent-guard-maintenance watch-array\n')
 
@@ -281,7 +281,7 @@ def pre_sync_check(max_percent: int = 5, timeout: int = 900, expected_config: st
     try:
         trusted_guarded(GUARDED)
         result = read_command([str(GUARDED), 'check-sync'], timeout,
-                              env={**os.environ, 'TORRENT_GUARD_DIFF_MAX_PERCENT': str(max_percent)})
+                              env={**os.environ, 'MEDIA_MANAGER_DIFF_MAX_PERCENT': str(max_percent)})
         reports = [line[len('TG_DIFF_V1 '):] for line in result.output.splitlines() if line.startswith('TG_DIFF_V1 ')]
         if len(reports) == 1:
             data = json.loads(reports[0])

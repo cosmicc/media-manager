@@ -39,7 +39,7 @@ def release_notes(root: Path) -> str:
     if versions != [version]:
         raise ValueError("guard.py VERSION does not match VERSION")
     compose = (root / "compose.yaml").read_text(encoding="utf-8")
-    if re.findall(r"^\s+image: torrent-guard:(\S+)\s*$", compose, re.MULTILINE) != [version]:
+    if re.findall(r"^\s+image: media-manager:(\S+)\s*$", compose, re.MULTILINE) != [version]:
         raise ValueError("compose.yaml image tag does not match VERSION")
     return extract_notes((root / "CHANGELOG.md").read_text(encoding="utf-8"), version)
 

@@ -144,7 +144,7 @@ class RetirementTests(unittest.TestCase):
         torrent = {**self.torrent, 'state': 'metaDL', 'progress': 0, 'downloaded': 0, 'completed': 0}
         self.guard.store.add(self.h, 'SONARR', 'Failed magnet', 'timeout', kind='metadata')
         self.guard.store.save_manifest(self.h, metadata_manifest(torrent))
-        with patch.object(self.guard.verifier, 'remaining', side_effect=AssertionError('metadata has no filesystem targets')), self.assertLogs('torrent-guard', level='INFO') as logs:
+        with patch.object(self.guard.verifier, 'remaining', side_effect=AssertionError('metadata has no filesystem targets')), self.assertLogs('media-manager', level='INFO') as logs:
             self.guard.poll(self.now)
         self.assertEqual(self.guard.store.entries(), [])
         self.assertTrue(any('no filesystem targets' in message for message in logs.output))

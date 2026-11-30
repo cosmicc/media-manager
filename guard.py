@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Torrent Guard: early malware-file rejection, completed-media validation and Arr-aware cleanup.
+"""media-manager: early malware-file rejection, completed-media validation and Arr-aware cleanup.
 
 Uses the qBittorrent/Arr APIs. ffprobe reads downloads through a read-only mount;
 qBittorrent is the primary deletion mechanism (deleteFiles=true). Optional
@@ -29,9 +29,9 @@ import urllib.request
 
 from deletion import FileVerifier, metadata_manifest, validate_metadata_manifest, zero_payload
 
-LOG = logging.getLogger("torrent-guard")
+LOG = logging.getLogger("media-manager")
 DISPLAY_TIMEZONE = ZoneInfo("America/New_York")
-VERSION = "2.12"
+VERSION = "3.0"
 METADATA_TIMEOUT_SECONDS = 600
 STALL_TIMEOUTS = {"inactive": 3 * 3600, "unconnected": 30 * 86400}
 SEEDLESS_BANDS = ((0.15, 3 * 3600), (0.50, 3 * 86400), (0.80, 7 * 86400))
@@ -189,7 +189,7 @@ class Http:
 
     def request(self, method: str, url: str, *, fields=None, headers=None, include_status=False):
         data = urllib.parse.urlencode(fields).encode("utf-8") if fields is not None else None
-        req = urllib.request.Request(url, method=method, data=data, headers={"User-Agent": f"TorrentGuard/{VERSION}", **(headers or {})})
+        req = urllib.request.Request(url, method=method, data=data, headers={"User-Agent": f"media-manager/{VERSION}", **(headers or {})})
         try:
             with self.opener.open(req, timeout=12) as response:
                 status = response.status

@@ -145,7 +145,7 @@ class CompletionTests(unittest.TestCase):
 
     def test_recent_import_is_reported_as_confirmed_during_grace(self):
         self.event["date"] = when(NOW - 100)
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=NOW)
         self.assertTrue(any("import confirmed" in line and "cleanup grace until" in line for line in logs.output))
         self.qbit.delete_with_data.assert_not_called()
@@ -158,7 +158,7 @@ class CompletionTests(unittest.TestCase):
         http.request.return_value = {"records": [event], "totalRecords": 1}
         arr = ArrApi(self.cfg.instances["RADARR"], http)
         self.guard.arr_clients["RADARR"] = arr
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=NOW)
         self.qbit.delete_with_data.assert_called_once_with("abcde1")
         self.assertTrue(any("matching_history=1" in line for line in logs.output))
@@ -177,7 +177,7 @@ class CompletionTests(unittest.TestCase):
 
     def test_wait_reason_logs_once_until_import_status_changes(self):
         self.arr.imported_history.return_value = {}
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=NOW)
             self.guard.poll(now=NOW + 60)
         waits = [line for line in logs.output if "WAIT import" in line]

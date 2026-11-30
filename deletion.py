@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 import stat
 import uuid
 
-LOG = logging.getLogger("torrent-guard")
+LOG = logging.getLogger("media-manager")
 
 
 def identity(info: os.stat_result) -> list[int]:

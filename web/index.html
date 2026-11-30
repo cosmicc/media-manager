@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>Torrent Guard · Status</title>
+    <title>media-manager · Status</title>
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="app.css" />
     <script src="app.js" defer></script>
@@ -13,7 +13,7 @@
     <main>
       <header class="header">
         <div>
-          <h1>Torrent Guard</h1>
+          <h1>media-manager</h1>
           <p>Download protection &amp; cleanup status</p>
         </div>
         <div class="header-tools">
@@ -32,6 +32,23 @@
         class="services"
         aria-label="Service connections"
       ></section>
+      <section class="panel backup-panel" aria-labelledby="backup-title">
+        <div class="section-head">
+          <div><h2 id="backup-title">Storage maintenance &amp; media backup</h2>
+          <p class="note">Weekly mirror after the session’s SnapRAID jobs · read-only status</p></div>
+          <span id="backup-state" role="status">Not configured</span>
+        </div>
+        <p id="backup-schedule" class="note">Waiting for OMV status.</p>
+        <dl id="backup-metrics" class="backup-metrics"></dl>
+        <div id="backup-progress"></div>
+        <details id="backup-details"><summary>Backup coverage, USB health &amp; history</summary>
+          <div id="backup-coverage" class="backup-coverage"></div>
+          <dl id="backup-counts" class="backup-metrics"></dl>
+          <div id="backup-temperature" class="backup-temperature"></div>
+          <dl id="backup-health" class="backup-metrics"></dl>
+          <div id="backup-history" class="note"></div>
+        </details>
+      </section>
       <div class="main-grid">
         <section class="panel activity-panel">
           <div class="section-head">

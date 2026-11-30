@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="370" viewBox="0 0 880 370" role="img" aria-labelledby="title description">
-  <title id="title">Torrent Guard dark-compatible log palette</title>
+  <title id="title">media-manager dark-compatible log palette</title>
   <desc id="description">Green success, bright cyan activity, yellow waiting or warnings, red errors or rejections, purple dry run. Light and dark reference samples. Terminal themes determine exact ANSI colors.</desc>
   <rect width="880" height="370" fill="#e5e7eb"/>
   <g font-family="monospace" font-size="16">

@@ -183,8 +183,8 @@ def read_maintenance(state_db: str | Path) -> dict:
         with os.fdopen(fd, "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError("not a regular file")
-            raw = stream.read(8193)
-            if len(raw) > 8192:
+            raw = stream.read(65537)
+            if len(raw) > 65536:
                 raise ValueError("oversized maintenance status")
             data = json.loads(raw)
         if (not isinstance(data, dict) or data.get("schema") != 1
@@ -193,7 +193,8 @@ def read_maintenance(state_db: str | Path) -> dict:
                 or len(data["detail"]) > 1000):
             raise ValueError("invalid maintenance status")
         return {"active": data["active"], "detail": data["detail"],
-                "updated_at": data.get("updated_at"), "timezone": "America/New_York"}
+                "updated_at": data.get("updated_at"), "timezone": "America/New_York",
+                **({'media_backup': data['media_backup']} if isinstance(data.get('media_backup'), dict) else {})}
     except FileNotFoundError:
         return {"active": False, "detail": "Maintenance coordinator not installed"}
     except (OSError, ValueError, RecursionError):
@@ -248,7 +249,7 @@ class Coordinator:
                 or not isinstance(self.state.get("date"), str)
                 or not isinstance(self.state.get("detail"), str)
                 or (self.state.get("role") != "docker" and "sync" not in self.state["jobs"])
-                or not set(self.state["jobs"]).issubset(JOBS)
+                or not set(self.state["jobs"]).issubset(set(JOBS) | {"media_backup"})
                 or any(phase not in ("pending", "running", "complete", "failed")
                        for phase in self.state["jobs"].values())):
             raise ValueError("Invalid maintenance journal; preserve it for operator recovery")
@@ -260,6 +261,7 @@ class Coordinator:
             "schema": 1, "active": self.state["active"],
             "detail": self.state["detail"],
             "updated_at": time.time(),
+            **({'media_backup': self.state['media_backup']} if 'media_backup' in self.state else {}),
         }, 0o644)
 
     def docker(self, *arguments: str) -> str:
@@ -385,6 +387,9 @@ class Coordinator:
     def observe_scrub(self) -> None:
         """Hook to process saved successful-scrub observation intent."""
 
+    def finish_backup_phase(self) -> None:
+        """Extension point; local/legacy sessions have no USB backup phase."""
+
     def restore(self) -> None:
         """Restore policies and start only previously running, unchanged containers."""
         for name, saved in self.state["containers"].items():
@@ -411,7 +416,7 @@ class Coordinator:
             self.save()
         if not self.state or not self.state["active"]:
             if (now.hour < 2 or now.hour >= 6
-                    or self.state and self.state["date"] == now.date().isoformat()):
+                    or self.state and (self.state.get("last_daily_date") if self.state.get("backup_only") else self.state["date"]) == now.date().isoformat()):
                 return
             self.prepare(now)
         self.stop_writers()
@@ -429,6 +434,7 @@ class Coordinator:
         if jobs.get("scrub") == "pending" and jobs["sync"] == "complete":
             self.run_job("scrub")
         self.observe_scrub()
+        self.finish_backup_phase()
         if all(value == "complete" for value in jobs.values()):
             self.restore()
         else:
@@ -558,6 +564,8 @@ class RemoteCoordinator(Coordinator):
         if self.state and self.state.get("role") != "omv":
             raise MaintenanceError("This is not an OMV journal; do not move Docker-host recovery state here")
         self.connection = connection
+        from media_backup_control import configuration
+        self.backup_settings = configuration(connection.get('media_backup'))
         self.status_snapshot: SnapraidStatus | None = None
         settings = connection.get("pushover", {})
         try:
@@ -664,14 +672,17 @@ class RemoteCoordinator(Coordinator):
 
     def notify_complete(self) -> None:
         """Report completion only after the remote restoration acknowledgement."""
-        work = "Sync"
+        work = "Media backup session" if self.state.get("backup_only") else "Sync"
         if "scrub" in self.state["jobs"]:
             work += " and " + ("catch-up" if self.state.get("scrub_reason") == "catchup" else "weekly") + " scrub"
-        self.notify("complete", "SnapRAID maintenance complete",
+        self.notify("complete", "Maintenance complete" if self.state.get("backup_only") else "SnapRAID maintenance complete",
                     work + " completed successfully. Sonarr and Radarr were restored "
                     "to their original running states (previously running apps restarted).\n"
                     + self.state.get("scrub_policy_detail", "")
-                    + self.completion_times("sync", "scrub"), status=True)
+                    + self.completion_times("sync", "scrub", "media_backup")
+                    + ("\nUSB backup: " + self.state['backup_result'] if 'backup_result' in self.state else "")
+                    + ("\nProduction array: healthy after required checks" if 'media_backup' in self.state['jobs'] and self.state.get('array_checks_v1') else "")
+                    + ("\nTotal maintenance: " + elapsed_time(max(0, int(time.time()-self.state['started_at']))) if 'media_backup' in self.state['jobs'] and 'started_at' in self.state else ""), status=True)
         self.notify_policy_notices()
 
     def notify_policy_notices(self) -> None:
@@ -895,7 +906,7 @@ class RemoteCoordinator(Coordinator):
     def job_environment(self, job: str) -> dict | None:
         """Keep the same percentage guard in the final guarded sync recheck."""
         if job == "sync" and self.state.get("array_checks_v1"):
-            return {**os.environ, "TORRENT_GUARD_DIFF_MAX_PERCENT": str(self.state["diff_max_changed_percent"])}
+            return {**os.environ, "MEDIA_MANAGER_DIFF_MAX_PERCENT": str(self.state["diff_max_changed_percent"])}
         return None
 
     def status_config(self) -> str:
@@ -906,6 +917,8 @@ class RemoteCoordinator(Coordinator):
         """Reset only failed phases or health review after the CLI's explicit confirmation."""
         if not self.state or not self.state["active"]:
             raise MaintenanceError("No active maintenance to retry")
+        if self.state['jobs'].get('media_backup') == 'running':
+            raise MaintenanceError('Use backup-cancel and backup-recover; generic retry cannot reopen a USB worker')
         for job, phase in self.state["jobs"].items():
             if phase in ("running", "failed"):
                 self.state["jobs"][job] = "pending"
@@ -930,7 +943,7 @@ class RemoteCoordinator(Coordinator):
             data = json.loads(result.stdout)
             if (not isinstance(data, dict) or data.get("session") != session
                     or type(data.get("active")) is not bool or data.get("ok") is not True
-                    or (action != "status" and data["active"] != (action != "finish"))):
+                    or (action != "status" and not action.startswith("backup_status:") and data["active"] != (action != "finish"))):
                 raise ValueError("invalid agent acknowledgement")
             return data
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -945,15 +958,48 @@ class RemoteCoordinator(Coordinator):
         if policy.get("requested_config", policy.get("config_path", self.snapraid_config)) != self.snapraid_config:
             policy = {"active": False}
         policy["requested_config"] = self.snapraid_config
+        verification_history = dict((self.state or {}).get('verification_history', {}))
+        backup_history = dict((self.state or {}).get('backup_history', {}))
+        if self.backup_settings['enabled'] and self.state and not self.state.get('backup_only'):
+            from datetime import date, timedelta
+            from media_backup_control import WEEKDAYS
+            previous = date.fromisoformat(self.state['date']) + timedelta(days=1)
+            previous = max(previous, now.date()-timedelta(days=366))
+            while previous < now.date():
+                slot = previous.isoformat()
+                if previous.weekday() == WEEKDAYS.index(self.backup_settings['weekday']) and slot not in backup_history:
+                    backup_history[slot] = 'missed'
+                    LOG.warning('Weekly media backup missed for %s; use an explicit coordinated manual run', slot)
+                previous += timedelta(days=1)
+        backup_history = dict(sorted(backup_history.items())[-104:])
         self.state = {"schema": 1, "role": "omv", "date": now.date().isoformat(), "active": True,
                       "session": uuid.uuid4().hex, "containers": {}, "jobs": {"sync": "pending"},
                       "detail": "Waiting for Docker-host stop confirmation",
                       "scrub_policy": policy, "scrub_policy_pending": True,
                       "scrub_thresholds": dict(self.scrub_thresholds),
                       "array_checks_v1": True, "smart_check_pending": True,
-                      "diff_max_changed_percent": self.diff_percent}
+                      "diff_max_changed_percent": self.diff_percent,
+                      "started_at": time.time(), "backup_history": backup_history,
+                      "verification_history": dict(sorted(verification_history.items())[-36:]),
+                      "media_backup_config": self.backup_settings.copy()}
         if now.weekday() == SCRUB_WEEKDAY:
             self.state["jobs"]["scrub"] = "pending"
+        if self.backup_settings['enabled']:
+            if self.backup_settings['weekday'] == 'monday':
+                LOG.warning('Weekly media backup overlaps the regular Monday scrub')
+            from media_backup_control import WEEKDAYS
+            if now.weekday() == WEEKDAYS.index(self.backup_settings['weekday']):
+                slot = now.date().isoformat()
+                if slot not in backup_history:
+                    self.state['jobs']['media_backup'] = 'pending'
+                    self.state['backup_weekly_slot'] = slot
+                    self.state['backup_trigger'] = 'weekly'
+                    backup_history[slot] = 'pending'
+                    from media_backup_control import monthly_plan
+                    verification = monthly_plan(self.backup_settings, now, self.state['verification_history'])
+                    if verification:
+                        self.state['monthly_verification'] = verification
+                        self.state['verification_history'][verification['slot']] = 'pending'
         self.save()
 
     def stop_writers(self) -> None:
@@ -1005,14 +1051,116 @@ class RemoteCoordinator(Coordinator):
                     LOG.warning("SMART report could not be recorded; original failed job remains held")
             raise
 
+    def publish_backup(self) -> None:
+        """Push sanitized bounded status through the existing restricted channel."""
+        if not self.state.get('media_backup_config', {}).get('enabled'):
+            return
+        try:
+            from media_backup_control import snapshot
+            public = snapshot(self.state['media_backup_config'], self.state)
+            payload = json.dumps(public, separators=(',', ':'), allow_nan=False).encode()
+            # Restricted verbs accept only a bounded URL-safe encoded JSON payload.
+            import base64
+            encoded = base64.urlsafe_b64encode(payload).decode()
+            self.remote('backup_status:' + encoded)
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+            LOG.warning('Media backup status publication unavailable; local audit and safety gates remain authoritative')
+
+    def finish_backup_phase(self) -> None:
+        """Run USB work only after every planned SnapRAID job and health observation."""
+        jobs = self.state['jobs']
+        if jobs.get('media_backup') != 'pending':
+            return
+        if any(jobs.get(job) not in (None, 'complete') for job in ('sync', 'scrub')):
+            return
+        from media_backup_control import supervise
+        if self.state.get('manual_precheck_required'):
+            gate = pre_sync_check(self.diff_percent, self.diff_timeout, self.snapraid_config)
+            if not gate.get('passed'):
+                jobs['media_backup'] = 'failed'
+                self.save()
+                raise MaintenanceError('Production preflight blocked manual backup; inspect and explicitly retry')
+            self.state['array_config_path'] = gate.get('config_path', self.snapraid_config)
+            self.state['manual_precheck_required'] = False
+            self.save()
+        self.ensure_smart_health()
+        from media_backup_control import assert_no_snapraid
+        assert_no_snapraid()
+        self.remote('media_backup')  # Old agents reject this before any USB writes.
+        jobs['media_backup'] = 'running'
+        self.state['backup_process_terminated'] = False
+        self.state.pop('backup_process', None)
+        self.state.pop('backup_worker_result', None)
+        self.state.pop('backup_worker_exit_code', None)
+        self.state.setdefault('job_attempts', {})['media_backup'] = 1
+        self.save()
+        try:
+            report = supervise(self)
+        except (OSError, RuntimeError):
+            if self.state.get('backup_process') is not None:
+                raise  # A possibly live child always retains its hold.
+            # Lock/fork refusal before child registration cannot have authorized
+            # a write: the child handshake releases only after durable identity.
+            from media_backup_control import backup_lock, array_job_lock
+            with backup_lock(), array_job_lock():
+                self.state['backup_process_terminated'] = True
+                from media_backup_control import record_failed_attempt
+                report = record_failed_attempt(self.state['session'], 'launch_failed')
+            self.notify('backup_launch_failed', 'Media backup could not start',
+                        'USB backup did not launch; inspect OMV locks and local state. Production safety checks still govern restoration.', priority=1)
+        if not self.state.get('backup_process_terminated'):
+            raise MaintenanceError('Backup worker termination is unverified; retaining hold')
+        # A failed USB phase is terminal, not successful. The generic scheduler
+        # tracks termination as complete; backup_result preserves its distinct outcome.
+        self.state['backup_result'] = report['status']
+        self.state['backup_failure_code'] = report.get('failure_code')
+        if self.state.get('monthly_verification'):
+            verification = self.state['monthly_verification']
+            status = (report.get('monthly_verification') or {}).get('status', 'failed')
+            verification.update(status=status, finished_at=time.time())
+            self.state['verification_history'][verification['slot']] = status
+        jobs['media_backup'] = 'complete'
+        self.state.setdefault('job_elapsed_seconds', {})['media_backup'] = report.get('elapsed_seconds', 0)
+        slot = self.state.get('backup_weekly_slot')
+        if slot:
+            self.state['backup_history'][slot] = report['status']
+        self.state['smart_check_pending'] = True
+        self.save()
+        self.publish_backup()
+
     def restore(self) -> None:
         """Finish idempotently after every scheduled OMV job succeeds."""
-        self.ensure_smart_health()
-        self.remote("finish")
-        self.state.update(active=False, detail="Maintenance complete; Docker host confirmed restoration")
-        self.save()
-        self.notify_complete()
-        self.notify_smart_report()
+        from contextlib import ExitStack
+        from media_backup_control import backup_lock, array_job_lock
+        with ExitStack() as locks:
+            if 'media_backup' in self.state['jobs']:
+                locks.enter_context(backup_lock())
+                locks.enter_context(array_job_lock())
+            if 'media_backup' in self.state['jobs']:
+                from media_backup_control import process_alive
+                if not self.state.get('backup_process_terminated') or (
+                        self.state.get('backup_process') and process_alive(self.state['backup_process'])):
+                    raise MaintenanceError('Backup process may still be writing; restoration withheld')
+                # Source availability is production safety even after a USB-only failure.
+                from media_backup import check_sources, check_branches
+                check_sources(self.state['media_backup_config'])
+                check_branches(self.state['media_backup_config'])
+            self.ensure_smart_health()
+            self.publish_backup()
+            self.remote("finish")
+            self.state.update(active=False, finished_at=time.time(), detail=("Maintenance complete; Docker host confirmed restoration"
+                              + ("; USB backup failed" if self.state.get('backup_result') == 'failed' else "")))
+            self.save()
+            if 'media_backup' in self.state['jobs']:
+                from media_backup_control import complete_notification
+                from media_backup_common import STATE
+                report_path = STATE/'last-run.json'
+                if report_path.exists():
+                    report = json.loads(report_path.read_text())
+                    if report.get('session') == self.state['session']:
+                        complete_notification(report)
+            self.notify_complete()
+            self.notify_smart_report()
 
     def tick(self, now: datetime | None = None) -> None:
         """Retry a lost finish acknowledgement without re-stopping restored apps."""
@@ -1022,15 +1170,18 @@ class RemoteCoordinator(Coordinator):
                 if self.state["active"]:
                     self.plan_scrub()
                     self.observe_scrub()
+                    self.finish_backup_phase()
                     if not all(phase == "complete" for phase in self.state["jobs"].values()):
                         super().tick(now)
                         return
                     self.restore()
                     return
             super().tick(now)
+            if self.state:
+                self.publish_backup()
             if self.state and self.state["active"]:
                 self.remote("hold")
-        except (MaintenanceError, OSError, ValueError, KeyError, TypeError) as exc:
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
             if self.state and self.state.get("active"):
                 # A failure may invalidate the earlier healthy report. Never
                 # reuse pre-job or pre-restoration status in a failure alert.
@@ -1053,8 +1204,19 @@ def ssh_command(config: dict, request: str) -> list[str]:
 
 def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: Path = DEFAULT_STATUS) -> dict:
     """Handle only fixed verbs/session IDs, under the Docker host's own lock."""
+    if not isinstance(request, str) or len(request) > 90000:
+        raise MaintenanceError('Oversized restricted maintenance request')
     words = shlex.split(request)
-    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "hold", "failed", "finish", "status")
+    progress = None
+    if len(words) == 2 and words[0].startswith('backup_status:'):
+        from media_backup_control import validate_public_status
+        import base64
+        try:
+            progress = validate_public_status(json.loads(base64.b64decode(words[0].split(':', 1)[1], altchars=b'-_', validate=True)))
+        except (ValueError, TypeError, KeyError) as exc:
+            raise MaintenanceError('Invalid backup status payload') from exc
+        words[0] = 'backup_status'
+    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "hold", "failed", "finish", "status")
             or not re.fullmatch(r"[0-9a-f]{32}", words[1])):
         raise MaintenanceError("Invalid restricted maintenance request")
     action, session = words
@@ -1073,7 +1235,16 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             agent.prepare(datetime.now(ZONE), session=session)
         if not agent.state or agent.state.get("session") != session or agent.state.get("role") != "docker":
             raise MaintenanceError("Maintenance session mismatch; preserve both hosts' recovery state")
-        if action == "finish":
+        if action == 'backup_status':
+            for name in CONTAINERS:
+                row = agent.inspect(name)
+                if row['Id'] != agent.state['containers'][name]['id']:
+                    raise MaintenanceError('Container identity changed; backup status is unverified')
+                progress[name + '_running'] = row['State']['Running']
+            progress['restoration_confirmed'] = not agent.state['active']
+            agent.state['media_backup'] = progress
+            agent.save()
+        elif action == "finish":
             if agent.state["active"]:
                 agent.restore()
             else:
@@ -1087,6 +1258,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             os.sync()
             detail = {"begin": "Maintenance active; awaiting OMV SnapRAID jobs",
                       "sync": "Running SnapRAID sync on OMV", "scrub": "Running SnapRAID scrub on OMV",
+                      "media_backup": "Running weekly media backup on OMV; Sonarr/Radarr remain stopped",
                       "hold": "Waiting for the next OMV maintenance job; Sonarr/Radarr remain stopped",
                       "failed": "OMV maintenance held after failure; review OMV job logs"}[action]
             agent.state["detail"] = detail
@@ -1118,15 +1290,28 @@ def main() -> int:
                 status_file = Path(config["status_file"])
             print(json.dumps(agent_request(sys.argv[2], status_file=status_file)))
             return 0
-        except (MaintenanceError, OSError, ValueError, KeyError, TypeError) as exc:
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)
             return 1
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tick", "status", "retry", "watch-array"))
+    parser.add_argument("command", choices=("tick", "status", "retry", "watch-array", "backup-status", "backup-preview", "backup-run", "backup-verify",
+        "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
+        "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
     parser.add_argument("--config", type=Path, default=REMOTE_CONFIG)
     parser.add_argument("--confirm-jobs-stopped", action="store_true",
                         help="operator has verified no SnapRAID/guarded script remains running")
+    parser.add_argument('--confirm', action='store_true', help='explicitly authorize registration, migration, baseline acknowledgement, cleanup or rollback')
+    parser.add_argument('--enable-backup', action='store_true', help='enable Thursday backups after migration validation')
+    parser.add_argument('--migrate-pushover', action='store_true', help='copy legacy Pushover keys only when existing credentials are blank')
+    parser.add_argument('--allow-large-delete', action='store_true', help='one manual run only: override stale deletion percentage after reviewing preview')
+    parser.add_argument('--allow-tv-eviction', action='store_true', help='one manual run only: allow TV backup eviction for movie space')
+    parser.add_argument('--require-mount', action='append', default=[], help='physical production mount to register')
+    parser.add_argument('--smart-device', default='', help='explicit physical SMART by-id device for migration')
+    parser.add_argument('--smart-device-type', default='', help='SMART bridge type, for example sat')
+    parser.add_argument('--backup-mount', help='USB mountpoint for explicit registration')
+    parser.add_argument('--allow-wake', action='store_true', help='explicitly allow waking the registered USB for manual SMART diagnostics')
+    parser.add_argument('--full', action='store_true', help='checksum source and backup during verification')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("This OMV coordinator must run as root")
@@ -1136,6 +1321,31 @@ def main() -> int:
             return 0
         except (MaintenanceError, OSError, ValueError, KeyError, TypeError):
             LOG.error('Array monitor could not read its private configuration/state or save observations; inspect OMV')
+            return 1
+    from media_backup_common import notification_context
+    notification_context(config_path=args.config)
+    if args.command.startswith('backup-'):
+        try:
+            from media_backup_control import independent_health, configuration, snapshot, cancel
+            if args.command == 'backup-cancel':
+                cancel(args.state_dir)
+                print('Cancellation requested; restoration waits for confirmed worker exit')
+                return 0
+            if args.command == 'backup-power-status':
+                from media_backup_power import public_status
+                print(json.dumps(public_status(configuration(root_config(args.config).get('media_backup'))), indent=2))
+                return 0
+            if args.command == 'backup-daily-health':
+                report = independent_health(configuration(root_config(args.config).get('media_backup')),
+                                            scheduled=args.command == 'backup-daily-health')
+                print(json.dumps(report, indent=2))
+                return 1 if report.get('fatal') else 0
+            if args.command == 'backup-status':
+                state = Coordinator(args.state_dir, DEFAULT_STATUS).state
+                print(json.dumps(snapshot(configuration(root_config(args.config).get('media_backup')), state), indent=2))
+                return 0
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            print('Media backup error: ' + str(exc), file=sys.stderr)
             return 1
     try:
         private_directory(args.state_dir)
@@ -1162,13 +1372,69 @@ def main() -> int:
             print("Cannot read maintenance journal; no jobs or restores attempted: " + str(exc), file=sys.stderr)
             return 1
         try:
-            if args.command == "retry":
+            if args.command.startswith('backup-'):
+                from media_backup_control import manual, preview, recover, register, backup_lock
+                from media_backup_common import notify, STATE
+                from media_backup_health import acknowledge_baseline
+                from media_backup_migration import migrate, cleanup_legacy, rollback
+                if args.command in ('backup-run', 'backup-retry'):
+                    manual(coordinator, retry=args.command == 'backup-retry', allow_large_delete=args.allow_large_delete,
+                           allow_tv_eviction=args.allow_tv_eviction)
+                elif args.command == 'backup-recover':
+                    if not args.confirm:
+                        parser.error('backup-recover requires --confirm after reviewing worker and storage state')
+                    recover(coordinator)
+                else:
+                    if coordinator.state and coordinator.state['active']:
+                        raise MaintenanceError('Maintenance active; this operation requires an inactive session')
+                    if args.command in ('backup-wake', 'backup-standby', 'backup-mount', 'backup-unmount', 'backup-power-test'):
+                        from media_backup_control import array_job_lock
+                        from media_backup_power import manual_operation
+                        if args.command == 'backup-power-test' and not args.confirm:
+                            parser.error('backup-power-test requires --confirm and an unmounted disk')
+                        private_directory(STATE)
+                        with backup_lock(), array_job_lock():
+                            operation = args.command.removeprefix('backup-').replace('power-test', 'test')
+                            print(json.dumps(manual_operation(coordinator.backup_settings, operation), indent=2))
+                    elif args.command in ('backup-health', 'backup-health-no-wake'):
+                        from media_backup_control import independent_health
+                        report = independent_health(coordinator.backup_settings,
+                            allow_wake=False if args.command == 'backup-health-no-wake' else True if args.allow_wake else None)
+                        print(json.dumps(report, indent=2))
+                        return 1 if report.get('fatal') else 0
+                    elif args.command == 'backup-verify':
+                        from media_backup_control import managed_verification
+                        private_directory(STATE)
+                        print(json.dumps(managed_verification(coordinator.backup_settings, full=args.full), indent=2))
+                    elif args.command == 'backup-preview':
+                        print(json.dumps(preview(coordinator.backup_settings)))
+                    elif args.command == 'backup-notify-test':
+                        if not notify('media-manager media backup test', 'OMV media backup notifications are configured'):
+                            return 1
+                    else:
+                        if not args.confirm:
+                            parser.error(args.command + ' requires --confirm; see docs/media-backup.md for effects and prerequisites')
+                        private_directory(STATE)
+                        if args.command == 'backup-migrate':
+                            print(json.dumps(migrate(args.config, enable=args.enable_backup, migrate_credentials=args.migrate_pushover, smart_device=args.smart_device, smart_device_type=args.smart_device_type)))
+                        elif args.command == 'backup-cleanup-legacy':
+                            cleanup_legacy(coordinator.backup_settings)
+                        elif args.command == 'backup-rollback':
+                            rollback(args.config)
+                        elif args.command == 'backup-register':
+                            if not args.backup_mount:
+                                parser.error('backup-register requires --backup-mount and registered physical --require-mount values')
+                            register(args.config, args.require_mount, args.backup_mount)
+                        elif args.command == 'backup-acknowledge':
+                            with backup_lock():
+                                acknowledge_baseline(coordinator.backup_settings)
+            elif args.command == "retry":
                 if not args.confirm_jobs_stopped:
                     parser.error("retry requires --confirm-jobs-stopped after checking actual host processes")
                 coordinator.authorize_retry()
             else:
                 coordinator.tick()
-        except (MaintenanceError, OSError, ValueError, KeyError, TypeError) as exc:
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
             if coordinator.state and coordinator.state.get("active"):
                 coordinator.state["detail"] = "Maintenance held: " + str(exc)[:800]
                 try:

@@ -12,16 +12,21 @@ from scripts.watch_logs import LogFollower, color_code, main, render_line
 class RenderingTests(unittest.TestCase):
     """Retain diagnostic content and prevent log text controlling terminals."""
 
+    def test_pre_rename_log_entries_render_like_current_entries(self):
+        line = "2026-10-21 14:32:08,123 INFO media-manager ACCEPT completed name='Movie'"
+        self.assertEqual(render_line(line.replace('media-manager', 'torrent-guard'), 100, False),
+                         render_line(line, 100, False))
+
     def test_eastern_zone_and_offset_remain_in_event_headers(self):
         for zone in ("EST-0500", "EDT-0400"):
             with self.subTest(zone=zone):
-                rendered = render_line(f"2026-11-01 01:30:00 {zone} WARNING torrent-guard DEFER validation name='Movie' retry_in=60s", 100, False)
+                rendered = render_line(f"2026-11-01 01:30:00 {zone} WARNING media-manager DEFER validation name='Movie' retry_in=60s", 100, False)
                 self.assertIn(f"2026-11-01 01:30:00 {zone}  WARNING  DEFER validation", rendered)
                 self.assertIn("Download: 'Movie'", rendered)
 
     def test_event_block_wraps_long_names_paths_and_retains_details(self):
         path = "/downloads/complete/" + "long-directory/" * 12 + "movie.mkv"
-        line = ("2026-10-21 14:32:08,123 WARNING torrent-guard "
+        line = ("2026-10-21 14:32:08,123 WARNING media-manager "
                 f"PENDING disk verification name='Example Movie' paths='{path}': "
                 "automatic cleanup disabled; retry_in=60s")
         result = render_line(line, 60, False)
@@ -45,7 +50,7 @@ class RenderingTests(unittest.TestCase):
         ]:
             with self.subTest(message=message):
                 self.assertEqual(color_code(message, level), code)
-                line = f"2026-10-21 14:32:08,123 {level} torrent-guard {message} name='Movie' paths='/data/movie'"
+                line = f"2026-10-21 14:32:08,123 {level} media-manager {message} name='Movie' paths='/data/movie'"
                 rendered = render_line(line, 80, True)
                 self.assertIn(f"\033[{code}m", rendered)
                 detail = rendered[rendered.index("  Download:"):]
@@ -59,7 +64,7 @@ class RenderingTests(unittest.TestCase):
         self.assertIn("\\x1b", rendered)
 
     def test_unicode_and_escaped_quoted_name(self):
-        line = "2026-10-21 14:32:08,123 INFO torrent-guard ACCEPT completed name=\"A 'movie'\" paths='" + "電影" * 30 + "'"
+        line = "2026-10-21 14:32:08,123 INFO media-manager ACCEPT completed name=\"A 'movie'\" paths='" + "電影" * 30 + "'"
         result = render_line(line, 40, False)
         self.assertIn('Download: "A \'movie\'"', result)
         for row in result.splitlines():
@@ -68,7 +73,7 @@ class RenderingTests(unittest.TestCase):
     def test_snapshot_command_and_plain_redirect(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "audit.log"
-            path.write_text("2026-10-21 14:32:08,123 INFO torrent-guard HEARTBEAT polling active\n")
+            path.write_text("2026-10-21 14:32:08,123 INFO media-manager HEARTBEAT polling active\n")
             output = io.StringIO()
             with patch("sys.argv", ["watch_logs.py", "--file", str(path), "--once"]), patch("sys.stdout", output):
                 self.assertEqual(main(), 0)

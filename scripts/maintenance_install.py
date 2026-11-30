@@ -37,6 +37,8 @@ SOURCE = Path(__file__).resolve().parents[1] / "maintenance.py"
 ARRAY_HELPER = "/usr/local/sbin/torrent_guard_array.py"
 ARRAY_SOURCE = SOURCE.with_name("torrent_guard_array.py")
 
+BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power")
+
 
 class InstallError(RuntimeError):
     """Existing configuration is unsafe/incompatible, or a prerequisite failed."""
@@ -184,6 +186,8 @@ class Installer:
         if self.existing(self.paths.path(HELPER)):
             self.file(self.paths.path(HELPER), SOURCE.read_bytes(), 0o755)
         self.file(self.paths.path(ARRAY_HELPER), ARRAY_SOURCE.read_bytes(), 0o644)
+        for name in BACKUP_MODULES:
+            self.file(self.paths.path('/usr/local/sbin/' + name + '.py'), SOURCE.with_name(name + '.py').read_bytes(), 0o644)
         self.file(self.paths.path(HELPER), SOURCE.read_bytes(), 0o755)
 
     def key_pair(self) -> str:
@@ -198,7 +202,7 @@ class Installer:
             # never causes regeneration over a previously published private key.
             with tempfile.TemporaryDirectory(prefix=".tg-key-", dir=key.parent) as directory:
                 temporary = Path(directory) / "identity"
-                self.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "torrent-guard-maintenance", "-f", str(temporary)])
+                self.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "media-manager-maintenance", "-f", str(temporary)])
                 self.file(key, temporary.read_bytes(), 0o600, private=True)
                 self.file(pub, temporary.with_suffix(".pub").read_bytes(), 0o644)
         self.info(key, private=True)
@@ -312,10 +316,10 @@ class Installer:
             existing_config = json.loads(agent_config.read_text())
             if not isinstance(existing_config, dict) or set(existing_config) != {"status_file"}:
                 raise InstallError("Existing agent configuration differs; left unchanged")
-        rows = json.loads(self.run(["docker", "container", "inspect", "sonarr", "radarr", "torrent-guard"]))
+        rows = json.loads(self.run(["docker", "container", "inspect", "sonarr", "radarr", "media-manager"]))
         if not isinstance(rows, list) or len(rows) != 3:
-            raise InstallError("Expected sonarr, radarr and torrent-guard containers")
-        guard, = [row for row in rows if row.get("Name") == "/torrent-guard"]
+            raise InstallError("Expected sonarr, radarr and media-manager containers")
+        guard, = [row for row in rows if row.get("Name") == "/media-manager"]
         mounts = [mount for mount in guard.get("Mounts", []) if mount.get("Destination") == "/state" and mount.get("Type") == "bind"]
         if len(mounts) != 1 or mounts[0].get("RW") is not True:
             raise InstallError("Guard needs an existing writable /state bind; no mounts were changed")

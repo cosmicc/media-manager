@@ -279,7 +279,7 @@ class OrphanTests(unittest.TestCase):
         self.qbit.torrents.assert_not_called()
 
     def test_successful_orphan_cleanup_has_no_warnings(self):
-        with self.assertLogs('torrent-guard', level='DEBUG') as logs:
+        with self.assertLogs('media-manager', level='DEBUG') as logs:
             self.tick()
         self.assertFalse(self.path.exists())
         self.assertFalse(any(record.levelno >= logging.WARNING for record in logs.records))
@@ -342,7 +342,7 @@ class OrphanTests(unittest.TestCase):
         def add_file(name, *, dir_fd):
             self.path.write_bytes(b'new arrival')
             return original(name, dir_fd=dir_fd)
-        with patch('orphans.os.rmdir', side_effect=add_file), self.assertNoLogs('torrent-guard', level='WARNING'):
+        with patch('orphans.os.rmdir', side_effect=add_file), self.assertNoLogs('media-manager', level='WARNING'):
             self.cleaner.poll(self.now + 900)
         self.assertEqual(self.path.read_bytes(), b'new arrival')
 
@@ -361,7 +361,7 @@ class OrphanTests(unittest.TestCase):
     def test_same_failure_warns_once_across_retries_and_restart_then_recovers(self):
         self.tick(end=840)
         with patch('deletion.FileVerifier.remove', side_effect=PermissionError('denied')):
-            with self.assertLogs('torrent-guard', level='DEBUG') as logs:
+            with self.assertLogs('media-manager', level='DEBUG') as logs:
                 self.tick(start=900, end=1800)
                 guard = Guard(self.config, self.qbit, {'SONARR': self.arr})
                 self.addCleanup(guard.store.db.close)
@@ -376,7 +376,7 @@ class OrphanTests(unittest.TestCase):
         self.assertEqual(guard.store.db.execute('SELECT count(*) FROM orphan_failures').fetchone()[0], 0)
 
     def test_changed_failure_emits_new_warning_and_dry_run_does_not_persist_it(self):
-        with self.assertLogs('torrent-guard', level='WARNING') as logs:
+        with self.assertLogs('media-manager', level='WARNING') as logs:
             self.cleaner.report_failure('scan', 'denied')
             self.cleaner.report_failure('scan', 'denied')
             self.cleaner.report_failure('scan', 'stale handle')
@@ -390,7 +390,7 @@ class OrphanTests(unittest.TestCase):
         def imported(*args):
             self.path.unlink()
             raise FileNotFoundError('already moved')
-        with patch('deletion.FileVerifier.remove', side_effect=imported), self.assertLogs('torrent-guard', level='INFO') as logs:
+        with patch('deletion.FileVerifier.remove', side_effect=imported), self.assertLogs('media-manager', level='INFO') as logs:
             self.cleaner.poll(self.now + 900)
         self.assertFalse(any(record.levelno >= logging.WARNING for record in logs.records))
         self.assertFalse(self.cleaner.rows)
@@ -404,7 +404,7 @@ class OrphanTests(unittest.TestCase):
         manifest['items'][0]['quarantine_identity'] = [1, 2]
         manifest['roots']['/downloads/incomplete/tv']['identity'] = [-1, -1]
         self.cleaner.save(path)
-        with self.assertLogs('torrent-guard', level='DEBUG') as logs:
+        with self.assertLogs('media-manager', level='DEBUG') as logs:
             self.tick(start=900, end=1800)
         self.assertEqual(sum(record.levelno >= logging.WARNING for record in logs.records), 1)
         self.assertTrue(self.path.exists())

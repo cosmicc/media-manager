@@ -1,7 +1,7 @@
 # Opt-in completed-download write access. The main /downloads mount stays read-only.
 # docker compose -f compose.yaml -f compose.cleanup.yaml up -d --build --force-recreate
 services:
-  torrent-guard:
+  media-manager:
     environment:
       CLEANUP_LEFTOVERS: "true"
     volumes:

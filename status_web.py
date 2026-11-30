@@ -182,7 +182,7 @@ class StatusServer(ThreadingHTTPServer):
 class StatusHandler(BaseHTTPRequestHandler):
     """Serve fixed status routes and a protected, queue-only archival action."""
 
-    server_version = "TorrentGuard"
+    server_version = "media-manager"
     sys_version = ""
 
     def setup(self) -> None:

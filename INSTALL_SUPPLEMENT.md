@@ -9,7 +9,7 @@ configuration reference and troubleshooting details; these are not additional
 steps for a normal installation. For maintenance internals and legacy installers,
 see the [maintenance reference](docs/maintenance.md).
 
-[![Tests](https://github.com/cosmicc/torrent-guard/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/torrent-guard/actions/workflows/test.yml)
+[![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
 **v2.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr · `ffprobe` video checks
 
@@ -20,7 +20,7 @@ Old warning counts age out normally over 24 hours. Current orphan holds remain
 in Deletion & retry details. A changed-mount/quarantine hold still requires safe
 investigation; upgrading does not rebase or discard its recorded identities.
 
-Torrent Guard is a background service that examines new and completed movie/TV torrents and cleans up imported releases. It uses **qBittorrent's Web API** and **Sonarr/Radarr's v3 APIs**; no qBittorrent “Run external program on torrent completion” hook is required.
+media-manager is a background service that examines new and completed movie/TV torrents and cleans up imported releases. It uses **qBittorrent's Web API** and **Sonarr/Radarr's v3 APIs**; no qBittorrent “Run external program on torrent completion” hook is required.
 
 ## What it does
 
@@ -53,8 +53,8 @@ Torrent eligibility is based on your configured qBittorrent **categories** and/o
 
 ```bash
 # Create or use the project directory
-git clone https://github.com/cosmicc/torrent-guard.git
-cd torrent-guard
+git clone https://github.com/cosmicc/media-manager.git
+cd media-manager
 cp .env.example .env
 chmod 600 .env
 nano .env
@@ -68,11 +68,11 @@ Set the qBittorrent host/credentials and each *Arr API URL/key/category. Common 
 |---|---|---|
 | `DOWNLOADS_HOST_PATH` | `/srv/media/downloads` | Actual host directory storing qBittorrent downloads; mounted into Guard read-only |
 | `QBIT_DOWNLOAD_ROOT` | `/downloads` | The **same** root as seen **inside qBittorrent** (or on host if not containerized) |
-| `GUARD_DOWNLOAD_ROOT` | `/downloads` | Path **inside Torrent Guard**, provided by the Compose mount |
+| `GUARD_DOWNLOAD_ROOT` | `/downloads` | Path **inside media-manager**, provided by the Compose mount |
 
 If qBittorrent sees `/data/torrents` while the host sees `/srv/media/downloads`, use `QBIT_DOWNLOAD_ROOT=/data/torrents` and `DOWNLOADS_HOST_PATH=/srv/media/downloads`. The file paths are mapped relatively; e.g. qBittorrent save path `/data/torrents/complete/movies` with file `Film.mkv` maps to Guard `/downloads/complete/movies/Film.mkv`. Set `QBIT_COMPLETE_DIR=/data/torrents/complete` and `QBIT_INCOMPLETE_DIR=/data/torrents/incomplete` when the qBittorrent root differs. The container defaults to UID/GID `1000:1000`, configurable with `GUARD_UID` and `GUARD_GID`. This user must be able to traverse directories and **read** the video files. Local write permission is needed only for the explicit completed-download cleanup override.
 
-By default Compose **requires** `DOWNLOADS_HOST_PATH`: if omitted, it refuses deployment rather than running incomplete verification. Read-only bind mounting the location does not grant Torrent Guard the ability to delete local media; deletion is carried out by the qBittorrent API.
+By default Compose **requires** `DOWNLOADS_HOST_PATH`: if omitted, it refuses deployment rather than running incomplete verification. Read-only bind mounting the location does not grant media-manager the ability to delete local media; deletion is carried out by the qBittorrent API.
 
 Prepare persistent state on the Docker host. The directory itself must be
 writable for SQLite and log rotation; changing log-file permissions alone is
@@ -90,7 +90,7 @@ Start in report-only mode:
 
 ```bash
 docker compose up -d --build
-docker compose logs -f torrent-guard
+docker compose logs -f media-manager
 ```
 
 In dry-run mode (`DRY_RUN=true`) no torrent is stopped, blocklisted or deleted. Review the `ACCEPT metadata`, `ACCEPT completed`, `REJECT candidate`, `DRY RUN`, `DEFER validation`, `WAIT import` (INFO when the reason changes) and ERROR messages. Verify the actual media paths are readable and that Arr import-history matches work.
@@ -99,19 +99,19 @@ When ready to allow cleanup, change `.env` to `DRY_RUN=false` and recreate:
 
 ```bash
 docker compose up -d --force-recreate
-docker compose logs -f torrent-guard
+docker compose logs -f media-manager
 ```
 
 View persistent logs:
 
 ```bash
-docker compose exec torrent-guard tail -n 100 /state/torrent-guard.log
+docker compose exec media-manager tail -n 100 /state/torrent-guard.log
 ```
 
 ### Upgrade to v0.8
 
 ```bash
-cd torrent-guard
+cd media-manager
 git pull --ff-only
 # Compare .env.example to your existing .env; DO NOT overwrite real credentials.
 # Add DOWNLOADS_HOST_PATH, QBIT_DOWNLOAD_ROOT, QBIT_COMPLETE_DIR,
@@ -192,7 +192,7 @@ Before upgrading an existing installation, stop Guard, back up its state, and
 change ownership of the state directory and its existing contents. For `1000:1000`:
 
 ```bash
-docker compose stop torrent-guard
+docker compose stop media-manager
 sudo cp -a /config/torrent-guard "/config/torrent-guard.backup-$(date +%Y%m%d-%H%M%S)"
 sudo chown -R 1000:1000 /config/torrent-guard
 sudo chmod 750 /config/torrent-guard
@@ -209,7 +209,7 @@ Rebuild and recreate, retaining the cleanup override if already enabled:
 
 ```bash
 docker compose -f compose.yaml -f compose.cleanup.yaml up -d --build --force-recreate
-docker compose exec torrent-guard id
+docker compose exec media-manager id
 ```
 
 For installations using read-only verification only, omit `-f compose.yaml -f
@@ -361,7 +361,7 @@ retain their existing history and grace requirements.
 ### Web status page
 
 Version 1.7 replaces the `--status` CLI with one page served by the existing
-Torrent Guard container. No additional Nginx/frontend container or JavaScript
+media-manager container. No additional Nginx/frontend container or JavaScript
 build is needed. Open the dedicated hostname configured on your main Nginx
 server. Nginx must supply TLS and authentication for **the whole site**, including
 `/api/status` and static assets: download names and operational details are private.
@@ -548,7 +548,7 @@ lines; use `--tail 0` to watch only new lines. Ctrl+C exits.
 With the updated image, host Python is optional:
 
 ```bash
-docker compose exec torrent-guard python /app/watch_logs.py --file /state/torrent-guard.log
+docker compose exec media-manager python /app/watch_logs.py --file /state/torrent-guard.log
 ```
 
 Compose exec allocates a terminal by default. Rebuild/recreate once to include
@@ -569,11 +569,11 @@ are required. The viewer has no search/pause interface; use terminal scrollback.
 ### Docker health and raw logs
 
 ```bash
-docker compose logs -f --tail=100 torrent-guard
+docker compose logs -f --tail=100 media-manager
 docker compose ps
-docker inspect --format '{{json .State.Health}}' torrent-guard
+docker inspect --format '{{json .State.Health}}' media-manager
 # Manual read-only check; exit code 0 means fresh, 1 means missing/stale/invalid.
-docker compose exec torrent-guard python /app/guard.py --healthcheck
+docker compose exec media-manager python /app/guard.py --healthcheck
 ```
 
 New application log headers and all displayed deadlines use `America/New_York`:
@@ -689,7 +689,7 @@ For release history and version-specific upgrade details, see [CHANGELOG.md](CHA
 
 ## Login compatibility (v0.3.1)
 
-qBittorrent 5.2+ returns HTTP `204 No Content` after a successful login instead of the legacy `200 Ok.` response. Torrent Guard accepts either success form **only after** checking `/api/v2/app/version` with the authenticated session. This fixes the repeating `qBittorrent refused login: ''` error on qBittorrent 5.2+ while still rejecting failed credentials and malformed responses. The built-in cookie jar accepts the new `QBT_SID_<port>` cookie name automatically. No password or qBittorrent settings changes are necessary.
+qBittorrent 5.2+ returns HTTP `204 No Content` after a successful login instead of the legacy `200 Ok.` response. media-manager accepts either success form **only after** checking `/api/v2/app/version` with the authenticated session. This fixes the repeating `qBittorrent refused login: ''` error on qBittorrent 5.2+ while still rejecting failed credentials and malformed responses. The built-in cookie jar accepts the new `QBT_SID_<port>` cookie name automatically. No password or qBittorrent settings changes are necessary.
 
 ### Set the post-import wait to 15 minutes
 
@@ -870,7 +870,7 @@ For an old checkout without the new entry point, run `git pull --ff-only` once.
 
 The media installer reads `.env` first, fills only missing/default placeholders,
 and retains comments and real credentials. If a new clone finds an existing
-`torrent-guard` container, it recovers allowlisted settings, numeric runtime IDs,
+`media-manager` container, it recovers allowlisted settings, numeric runtime IDs,
 status port binding, state bind and standard Compose overrides from that container.
 It does not regenerate the SQLite journal, move data or change existing state
 ownership. `STATE_HOST_PATH` records the existing `/state` bind; its default
@@ -971,3 +971,17 @@ and both journals; do not add a separate Monday scrub job. New sessions use the
 new schedule, while an existing journal's planned/completed jobs are preserved.
 See the [maintenance schedule](docs/maintenance.md#schedule) and
 [automatic catch-up rules](docs/maintenance.md#automatic-scrub-catch-up).
+
+## Integrated USB media backup
+
+See [weekly media backup](docs/media-backup.md) for the single OMV configuration,
+registration, v1.3 migration, both-host upgrades, manual commands, SMART overrides,
+thermal/stall limits, failure recovery, legacy cleanup and rollback. No new Guard
+mounts or environment variables are needed. Preserve `/state`, both maintenance
+journals and the private USB health/baseline archive across upgrades/removal.
+
+USB standby-aware health, managed verification, power commands, dependencies and
+compatibility testing are documented in [USB power management](docs/media-backup-power.md).
+Keep power observations and the monthly verification journal during upgrades.
+Standby support requires hardware validation; migration does not spin down a busy
+or mounted disk automatically.

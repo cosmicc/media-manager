@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, dependency-free SSH event viewer for Torrent Guard audit logs."""
+"""Read-only, dependency-free SSH event viewer for media-manager audit logs."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,7 @@ import unicodedata
 
 RECORD = re.compile(
     r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: (?:EST|EDT)[+-]\d{4})?)(?:,\d+)? "
-    r"(DEBUG|INFO|WARNING|ERROR|CRITICAL) torrent-guard (.*)$"
+    r"(DEBUG|INFO|WARNING|ERROR|CRITICAL) (?:media-manager|torrent-guard) (.*)$"
 )
 # Only quoted repr strings emitted by download_context are extracted. Never eval logs.
 NAME = re.compile(r"\bname=(?P<value>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")")

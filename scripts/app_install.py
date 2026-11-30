@@ -80,7 +80,7 @@ def prompt_pushover(ask, secret, output) -> dict:
 
 
 class AppInstall:
-    """Prepare existing media infrastructure and deploy only Torrent Guard."""
+    """Prepare existing media infrastructure and deploy only media-manager."""
 
     def __init__(self, root: Path, run, ask=input, secret=getpass.getpass, output=print):
         self.root, self.run, self.ask, self.secret, self.output = root, run, ask, secret, output
@@ -216,7 +216,7 @@ class AppInstall:
                 values["STATE_HOST_PATH"] = state
                 changes["STATE_HOST_PATH"] = state
         if existing is None:
-            content = "# Configured by Torrent Guard's installer. Keep this file private.\n" + "".join(key + "=" + dotenv_value(value) + "\n" for key, value in values.items())
+            content = "# Configured by media-manager's installer. Keep this file private.\n" + "".join(key + "=" + dotenv_value(value) + "\n" for key, value in values.items())
             owner = self.root.stat()
             save_env(path, content, None, (owner.st_uid, owner.st_gid))
         elif changes:
@@ -237,7 +237,20 @@ class AppInstall:
 
     def deploy(self) -> Path:
         """Build first, then recreate only Guard with its existing cleanup profiles."""
-        running = self.inspect("torrent-guard", optional=True)
+        running = self.inspect("media-manager", optional=True)
+        # The old name is used only to migrate an existing installation. Never
+        # start two pollers against one journal or silently select another bind.
+        legacy = self.inspect("torrent-guard", optional=True)
+        if running and legacy:
+            old_mounts = [m.get("Source") for m in legacy.get("Mounts", [])
+                          if m.get("Destination") == "/state" and m.get("Type") == "bind"]
+            new_mounts = [m.get("Source") for m in running.get("Mounts", [])
+                          if m.get("Destination") == "/state" and m.get("Type") == "bind"]
+            if (len(old_mounts) != 1 or len(new_mounts) != 1
+                    or not os.path.samefile(old_mounts[0], new_mounts[0])
+                    or legacy.get("State", {}).get("Running") is not False):
+                raise InstallError("Both app container names exist with ambiguous state; stop and review them before upgrading")
+        running = running or legacy
         values = self.configure(running)
         for key in ("GUARD_UID", "GUARD_GID"):
             if not values.get(key, "1000").isdigit() or int(values.get(key, "1000")) <= 0:
@@ -268,7 +281,7 @@ class AppInstall:
         for name in files:
             args.extend(["-f", str(self.root / name)])
         configuration = json.loads(self.run(args + ["config", "--format", "json"]))
-        service = configuration["services"]["torrent-guard"]
+        service = configuration["services"]["media-manager"]
         # Shell variables have higher Compose precedence than .env. Refuse a
         # hidden state/identity override instead of starting on a different DB.
         user = service.get("user", values.get("GUARD_UID", "1000") + ":" + values.get("GUARD_GID", "1000"))
@@ -295,8 +308,22 @@ class AppInstall:
             old = env_path.read_text()
             owner = env_path.stat()
             save_env(env_path, old + "\nCOMPOSE_FILE=" + ":".join(files) + "\n", old, (owner.st_uid, owner.st_gid))
-        self.output("Building and upgrading Torrent Guard; existing state and credentials are preserved.")
-        self.run(args + ["build", "torrent-guard"], stream=True)
-        self.run(args + ["up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120", "torrent-guard"], stream=True)
-        self.output("Torrent Guard deployed. Its authenticated status proxy uses the existing settings.")
+        self.output("Building and upgrading media-manager; existing state and credentials are preserved.")
+        self.run(args + ["build", "media-manager"], stream=True)
+        if legacy:
+            identity = legacy.get("Id")
+            if not identity:
+                raise InstallError("Cannot confirm legacy container identity; no container was stopped")
+            # Build and all configuration checks precede downtime. A failed
+            # replacement retains this stopped container for recovery/retry.
+            self.run(["docker", "container", "update", "--restart=no", identity])
+            self.run(["docker", "container", "stop", "--time", "120", identity])
+            stopped = self.inspect(identity)
+            if stopped.get("State", {}).get("Running") is not False:
+                raise InstallError("Legacy app did not stop; replacement withheld")
+        self.run(args + ["up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120", "media-manager"], stream=True)
+        if legacy:
+            # Remove only the stopped container metadata, never its data/volumes.
+            self.run(["docker", "container", "rm", legacy["Id"]])
+        self.output("media-manager deployed. Its authenticated status proxy uses the existing settings.")
         return state

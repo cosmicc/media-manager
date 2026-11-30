@@ -232,9 +232,15 @@ class Uninstaller:
                         raise InstallError("Dedicated sudo file contains unrelated rules; left unchanged")
             self.add_file(sudo_file)
         else:
+            from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
+            health_cron = self.paths.path(HEALTH_CRON)
+            if self.details(health_cron) is not None:
+                if self.contents(health_cron) not in (HEALTH_SCHEDULE.encode(), HEALTH_SCHEDULE.replace('media-manager', 'Torrent Guard').encode()):
+                    raise InstallError('USB health cron differs; preserve for review')
+                self.add_file(health_cron)
             watch_cron = self.paths.path(WATCH_CRON)
             if self.details(watch_cron) is not None:
-                if self.contents(watch_cron) != WATCH_SCHEDULE.encode():
+                if self.contents(watch_cron) not in (WATCH_SCHEDULE.encode(), WATCH_SCHEDULE.replace('media-manager', 'Torrent Guard').encode()):
                     raise InstallError('Array monitor cron file differs; preserve it for review')
                 self.add_file(watch_cron)
             watch_private = self.paths.path(str(WATCH_DIRECTORY))
@@ -259,6 +265,14 @@ class Uninstaller:
             for path in {self.paths.key, Path(str(self.paths.key) + ".pub"), self.paths.hosts,
                          key, Path(str(key) + ".pub"), pins, config}:
                 self.add_file(path)
+        from scripts.maintenance_install import BACKUP_MODULES
+        for name in BACKUP_MODULES:
+            sidecar = self.paths.path('/usr/local/sbin/' + name + '.py')
+            if self.details(sidecar) is not None:
+                expected = Path(__file__).resolve().parents[1] / (name + '.py')
+                if self.contents(sidecar) != expected.read_bytes():
+                    raise InstallError('Modified USB backup helper; preserve for review')
+                self.add_file(sidecar)
         module = self.paths.path(ARRAY_HELPER)
         if self.details(module) is not None:
             content = self.contents(module)
@@ -284,8 +298,11 @@ class Uninstaller:
         """Hold existing journal locks throughout final checks and deletion."""
         with ExitStack() as stack:
             watch = self.paths.path(str(WATCH_DIRECTORY)) / 'state.json'
-            for path in journals + [watch]:
-                lock = path.parent / "lock"
+            from media_backup_common import LOCK as BACKUP_LOCK
+            locks = [path.parent/'lock' for path in journals + [watch]]
+            locks.append(self.paths.path(str(BACKUP_LOCK)))
+            locks.append(self.paths.path("/var/lib/torrent-guard-maintenance-array/media-array.lock"))
+            for lock in locks:
                 if self.details(lock) is None:
                     continue
                 with self.parent(lock) as descriptor:

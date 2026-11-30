@@ -4,7 +4,7 @@ The layout reference is [status-concept.png](status-concept.png); the approved
 colors are [status-palette.svg](status-palette.svg). Both are project assets.
 The concept was created with the built-in image generation tool from this brief:
 
-> Single-page Torrent Guard operational dashboard, no navigation or separate
+> Single-page media-manager operational dashboard, no navigation or separate
 > frontend service. Dark navy background, slate surfaces, cyan accents, green
 > health, amber waiting, red errors. Uniform spacing and system typography.
 > Header and refresh control; polling strip; qBittorrent/Sonarr/Radarr/storage

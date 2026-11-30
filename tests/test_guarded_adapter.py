@@ -1,5 +1,6 @@
 """Execute the additive shell gate against synthetic, non-mutating array fixtures."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -54,6 +55,13 @@ class ShellGateTests(unittest.TestCase):
         self.assertEqual(data['limits']['removed'], 50)
         self.assertEqual(data['max_percent'], 5)
 
+    def test_rebrand_accepts_only_exact_legacy_generated_blocks(self):
+        current = self.path.read_text()
+        legacy = current.replace('media-manager', 'Torrent Guard').replace('MEDIA_MANAGER_DIFF_MAX_PERCENT', 'TORRENT_GUARD_DIFF_MAX_PERCENT')
+        self.assertEqual(adapt_guarded(legacy), current)
+        with self.assertRaises(InstallError):
+            adapt_guarded(legacy.replace('changed * 100 >=', 'changed * 100 >'))
+
     def test_existing_limits_and_exact_percentage_boundary_block_before_mutation(self):
         for setting, value in (('TEST_ADDED', 251), ('TEST_REMOVED', 51), ('TEST_UPDATED', 101),
                                ('TEST_MOVED', 101), ('TEST_COPIED', 251), ('TEST_RESTORED', 51), ('TEST_RELOCATED', 251)):
@@ -68,14 +76,30 @@ class ShellGateTests(unittest.TestCase):
         self.assertEqual(under.returncode, 0, under.stdout + under.stderr)
 
     def test_final_sync_repeats_percentage_check(self):
-        result = subprocess.run(['bash', str(self.path), 'sync'], capture_output=True, text=True,
+        executable = self.root/'sync-fixture'
+        executable.write_text(self.path.read_text().replace('/var/lib/torrent-guard-maintenance-array', str(self.root)).replace('"0:700"', '"' + str(os.geteuid()) + ':700"'))
+        result = subprocess.run(['bash', str(executable), 'sync'], capture_output=True, text=True,
                                 env={**os.environ, 'TEST_REMOVED': '50', 'TEST_EQUAL': '950'})
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('MUTATING OPERATION', result.stdout)
+        self.assertIn('reaches 5%', result.stdout)
+
+    def test_busy_backup_lock_blocks_guarded_sync_and_scrub(self):
+        executable = self.root/'job-fixture'
+        executable.write_text(self.path.read_text().replace('/var/lib/torrent-guard-maintenance-array', str(self.root)).replace('"0:700"', '"' + str(os.geteuid()) + ':700"'))
+        with (self.root/'media-array.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for job in ('sync', 'scrub'):
+                result = subprocess.run(['bash', str(executable), job], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('another guarded array job is active', result.stdout)
+                self.assertNotIn('MUTATING OPERATION', result.stdout)
+        result = subprocess.run(['bash', str(executable), 'sync'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
 
     def test_missing_mount_and_malformed_numeric_values_never_pass(self):
         for values in ({'TEST_MISSING': 1}, {'TEST_UPDATED': 'oops'}, {'TEST_UPDATED': '9999999999999'},
-                       {'TORRENT_GUARD_DIFF_MAX_PERCENT': 0}, {'TORRENT_GUARD_DIFF_MAX_PERCENT': '5;id'}):
+                       {'MEDIA_MANAGER_DIFF_MAX_PERCENT': 0}, {'MEDIA_MANAGER_DIFF_MAX_PERCENT': '5;id'}):
             result = self.run_gate(**values)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('MUTATING OPERATION', result.stdout)

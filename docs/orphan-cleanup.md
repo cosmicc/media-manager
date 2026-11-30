@@ -65,7 +65,7 @@ Start with your existing `DRY_RUN=true` setting:
 
 ```bash
 docker compose -f compose.yaml -f compose.orphans.yaml up -d --build --force-recreate
-docker compose -f compose.yaml -f compose.orphans.yaml logs -f --tail=100 torrent-guard
+docker compose -f compose.yaml -f compose.orphans.yaml logs -f --tail=100 media-manager
 ```
 
 After reviewing the dry run and testing disposable downloads, set `DRY_RUN=false`

@@ -92,7 +92,7 @@ Deploy the override explicitly:
 
 ```bash
 docker compose -f compose.yaml -f compose.cleanup.yaml up -d --build --force-recreate
-docker compose -f compose.yaml -f compose.cleanup.yaml logs -f --tail=100 torrent-guard
+docker compose -f compose.yaml -f compose.cleanup.yaml logs -f --tail=100 media-manager
 ```
 
 After validating decisions and permissions with disposable downloads, set
