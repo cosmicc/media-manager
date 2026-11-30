@@ -42,6 +42,11 @@ thermal gates; `media_backup_common.py` owns shared primitives/private audit;
 `media_backup_power.py` owns the OMV-only wake/mount/standby lifecycle; read
 [power workflow](docs/media-backup-power.md) before changing it. These are one
 root-owned helper bundle on both hosts; only OMV executes backup/SMART operations.
+The extensionless installed `torrent-guard-maintenance` entry point registers
+its running module as `maintenance` before importing sidecars. Preserve this
+canonical alias for lazy backup imports; do not install a second coordinator copy.
+Test actual backup commands outside the checkout with an isolated Python import
+path, not only `--help` (`tests/test_installed_maintenance.py`).
 
 New sessions snapshot the flat `media_backup` section in the existing OMV JSON.
 Thursday backup follows every planned SnapRAID job and its required observations,

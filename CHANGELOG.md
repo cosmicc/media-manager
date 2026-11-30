@@ -3,6 +3,23 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.2 - 11.30.2026
+
+### Added
+
+- Isolated installed-helper tests for backup status with missing and enabled
+  configuration, existing session preservation, and notification module imports.
+
+### Changed
+
+- Make the running extensionless host helper available as the canonical
+  `maintenance` module to its backup sidecars, sharing one coordinator instance.
+
+### Fixed
+
+- Fix `ModuleNotFoundError: No module named 'maintenance'` in installed backup
+  status and other backup functions that import shared coordinator utilities.
+
 ## 3.1 - 11.30.2026
 
 ### Added

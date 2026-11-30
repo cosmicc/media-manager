@@ -27,6 +27,12 @@ import urllib.parse
 import uuid
 from zoneinfo import ZoneInfo
 
+# Host installation retains the extensionless torrent-guard-maintenance name.
+# Backup sidecars import this module by its source name; reuse the running
+# coordinator so lazy imports resolve without loading a second set of globals.
+if __name__ == "__main__":
+    sys.modules["maintenance"] = sys.modules[__name__]
+
 from torrent_guard_array import (WATCH_DIRECTORY, bounded_array_probe, check_smart_health,
                                 diff_summary, pre_sync_check, smart_lines)
 
