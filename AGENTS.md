@@ -164,6 +164,13 @@ modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or di
   Preserve original direct job definitions in root-only setup.json and update
   only the two exact guarded-script jobs plus the unique coordinator. Hold local
   setup/runtime locks and refuse active maintenance. Guard gets no SSH/Docker access.
+  OMV setup passes `backup_lock` to `Uninstaller.locks(backup_lock_factory=...)`:
+  acquire journal, watcher, standalone backup (create if absent), then array locks.
+  Never nest a second backup acquisition or unlink/replace lock files. Hold locks
+  through setup/upgrade and unwind on failure; handle `BackupError` at entry.
+  Default uninstaller/media-host behavior still locks existing files only. Checkout
+  update releases locks before re-execution; the new process reacquires and rechecks.
+  Run `tests/test_host_setup_locks.py` for real-flock/order/cleanup regressions.
   New OMV cron objects must use the new-object identifier returned by native
   defaults, never an invented UUID. Create disabled, read back OMV's assigned
   UUID and persist it before disabling direct jobs or enabling the coordinator.

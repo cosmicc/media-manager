@@ -210,13 +210,13 @@ def backup_lock():
         require(
             stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
             and os.fstat(stream.fileno()).st_uid == os.geteuid(),
-            "Unsafe backup lock",
+            f"Unsafe backup lock: {LOCK}",
         )
         try:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise BackupError(
-                "A media backup or independent SMART check is active"
+                f"A media backup or independent SMART check is active; backup lock is busy: {LOCK}"
             ) from exc
         from media_backup_common import ACTIVE_LOCK_FDS
 

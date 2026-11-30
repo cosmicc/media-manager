@@ -64,6 +64,9 @@ In the existing checkout, run `sudo python3 install.py media` on the media host,
 then `sudo python3 install.py omv` on OMV. Each command fetches current `main`
 and upgrades that host. For an older checkout without `install.py`, run
 `git pull --ff-only` once first. Do upgrades outside active maintenance.
+OMV setup also refuses an active USB backup or independent SMART check. A busy
+lock error identifies its path; wait for that operation to finish and rerun.
+Never delete lock files to force an installation.
 
 Afterward, check your existing status page. A fresh installation needs its
 [authenticated Nginx proxy](INSTALL_SUPPLEMENT.md#web-status-page) configured once

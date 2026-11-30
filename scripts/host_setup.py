@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 from maintenance import atomic_json, ssh_command, pushover_keys
+from media_backup_common import BackupError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_adapter import install_guarded_adapter
@@ -198,7 +199,7 @@ def idle_setup(role: str):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise InstallError("Another installer is running") from exc
+            raise InstallError("Another installer is running: " + str(lock_path)) from exc
         # The runtime uses the same journal lock. Keep a scheduler invocation
         # from starting between the inactivity check and helper replacement.
         installer = Installer()
@@ -208,16 +209,14 @@ def idle_setup(role: str):
                 installer.file(private / "lock", b"", 0o600, private=True)
             except FileExistsError:
                 pass  # A runtime invocation won publication; lock it below.
-        with checks.locks([private / "state.json"]):
+        from media_backup_control import backup_lock
+
+        with checks.locks([private / "state.json"],
+                          backup_lock_factory=backup_lock if role == "omv" else None):
             state = checks.json_data(private / "state.json")
             if state is not None and (state.get("schema") != 1 or state.get("active") is not False):
                 raise InstallError("Maintenance started during setup; rerun after it finishes")
-            if role == 'omv':
-                from media_backup_control import backup_lock
-                with backup_lock():
-                    yield
-            else:
-                yield
+            yield
 
 
 def configure_omv_schedule(installer: Installer, execute=run) -> None:
@@ -476,7 +475,7 @@ def main() -> int:
                     install_omv(installer)
         if rerun:
             os.execv(sys.executable, [sys.executable, str(ROOT / "install.py"), args.role, "--no-update"])
-    except (InstallError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+    except (InstallError, BackupError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print("Setup stopped: " + str(exc), file=sys.stderr)
         return 1
     return 0

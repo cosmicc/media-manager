@@ -3,6 +3,26 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.1 - 11.30.2026
+
+### Added
+
+- Real OS-level flock regression tests for fresh/repeated setup, competing backup,
+  SMART, SnapRAID, watcher and installer locks, exception cleanup, media-host and
+  uninstaller compatibility, and checkout-update re-execution.
+
+### Changed
+
+- OMV setup acquires the standalone-compatible backup lock once, creating it when
+  absent, in journal/watcher/backup/array order for the full installation context.
+- Busy installer/runtime lock errors identify the conflicting path where available.
+
+### Fixed
+
+- Prevent OMV installation and upgrades from conflicting with their own backup
+  lock; release all acquired locks when setup fails.
+- Report backup locking errors as descriptive setup failures without a traceback.
+
 ## 3.0 - 11.29.2026
 
 ### Added
