@@ -1,0 +1,230 @@
+# USB backup power management
+
+The registered backup USB stays connected to OMV but normally spends the week
+**unmounted and in standby**. Power management is part of the unreleased **3.0**
+media backup integration; it never controls mergerfs, SnapRAID data/parity or the
+OS disk. Nothing in this guide requires new Guard container privileges or mounts.
+
+## Lifecycle and safety
+
+A weekly or manually coordinated backup acquires the existing maintenance,
+standalone-backup and array-writer locks, confirms the remote app hold and planned
+SnapRAID completion, then wakes and mounts the registered USB. Full SMART and
+normal source/destination validation still precede copying. Missing USB storage
+never becomes an ordinary root-filesystem backup directory.
+
+The UUID resolves through `/dev/disk/by-uuid`; the configured physical SMART
+`/dev/disk/by-id/` alias must resolve to that filesystem's parent. Kernel backing
+devices are compared with the OS, registered sources and every guarded data/parity
+path before changing power or mount state. Unavailable or ambiguous protection
+identity refuses the action. The code never guesses a `/dev/sdX` name or discovers
+an arbitrary replacement disk.
+
+After copying and any planned verification, the worker collects final SMART and
+saves host-local and USB-side reports while the disk is active. The coordinator
+reaps the worker, flushes responsive storage, checks users with `fuser`, performs a
+**normal** unmount and requests standby. No filesystem read, capacity query or
+report write follows standby; only the explicit non-waking power-mode query may
+follow it. The coordinator then performs its existing production health checks
+and restores original app states before final media reporting.
+
+Busy filesystems remain mounted. Failed flushes, uncertain identity or known
+unresponsive I/O defer standby with an operator warning. No forced/lazy unmount,
+ATA deep sleep, USB reset/removal, filesystem repair or power cycling exists.
+A failed standby request does **not** invalidate an otherwise successful backup
+or keep apps stopped unnecessarily. Production health or a possibly live writer
+still retains the maintenance hold.
+
+External commands inherit the backup/array locks. If a process is blocked inside
+kernel I/O, timeout or coordinator death cannot certify that it stopped or release
+exclusion while that command still exists. Do not bypass busy locks or clear
+journals to make another operation start. Root administrators and raw SnapRAID
+commands outside the guarded entry points still require coordination.
+
+## Configuration
+
+Add `power_management` inside the existing flat `media_backup` object in private
+`/etc/torrent-guard-maintenance.json`. This is the single configuration source.
+The power defaults below apply to newly prepared sessions. Existing active
+sessions with older frozen configurations retain their previous behavior.
+
+```json
+{
+  "power_management": {
+    "enabled": true,
+    "unmount_after_use": true,
+    "mount_before_use": true,
+    "standby_after_backup": true,
+    "standby_after_verification": true,
+    "standby_after_failure": true,
+    "standby_timeout_minutes": 30,
+    "daily_smart_allow_wake": false,
+    "backup_allow_wake": true,
+    "verification_allow_wake": true,
+    "manual_smart_allow_wake": true,
+    "method": "smartctl",
+    "spinup_seconds": 30,
+    "command_timeout_seconds": 30
+  },
+  "monthly_verification": {
+    "enabled": true,
+    "full_checksums": false
+  }
+}
+```
+
+Retain all existing source registrations, USB UUID/mountpoint and these existing
+fields alongside the new sections:
+
+- `smart_device`: verified physical whole-disk `/dev/disk/by-id/` alias.
+- `smart_device_type`: explicit bridge type, such as `sat` for the supplied enclosure.
+
+The default standby method sends `smartctl -s standby,now -d TYPE DEVICE`.
+Explicit alternatives are `method: "hdparm"` (`hdparm -y DEVICE`) and
+`method: "sg_start"` (`sg_start --stop DEVICE`). There is no automatic cascade
+through alternative methods. Capability refusals are remembered; explicit
+compatibility testing can retry after a driver, tool or configuration correction.
+
+The inactivity timer is programmed while the disk is awake. Thirty minutes maps
+to ATA timer value 241; supported configuration values are 0–20 minutes, or
+multiples of 30 up to 330 minutes. Zero disables the timer. Firmware may interpret
+or reject timer settings; configured does not mean independently read back.
+The explicit normal unmount/standby sequence remains the main shutdown policy.
+If automatic unmount is disabled, automatic standby refuses a still-mounted disk.
+An explicit manual standby command still performs the safe unmount checks.
+
+## Monthly verification
+
+The **first Thursday backup each month** runs file-size/whole-second-timestamp
+verification immediately after copying, in the same worker and USB power cycle.
+Sonarr/Radarr stay stopped until this phase finishes. If the weekly backup weekday
+is intentionally changed, monthly verification follows that first weekly backup
+slot of the month. It has no independent fixed start time.
+
+The original session date determines the month and first-week slot, including
+overruns into another day/month. The journal freezes the plan and verification
+mode; cron repeats, restarts and lost acknowledgements never repeat the slot.
+Manual backups and manual verification do not consume the automatic monthly slot.
+A missed first-week session does not trigger a surprise later verification.
+A failed monthly check is recorded and requires operator review; it is not retried
+by every cron tick. Use `backup-verify` for an explicit later check.
+
+Default `full_checksums: false` matches the selected size/timestamp policy.
+It is a quick comparison, not proof of identical content or complete decoding.
+`full_checksums: true` enables SHA-256 comparisons and can take many hours.
+Expected missing TV copies under capacity policy remain distinct from outdated
+existing copies or missing/outdated movies. Preserve the existing verification
+rules rather than assuming capacity-limited TV coverage is 100%.
+
+## Non-waking daily SMART
+
+The daily 07:00 Eastern check does not wake the disk by default. Power queries
+use an explicit device type and `smartctl -n standby,3,5`; standby must have
+explicit structured power-mode evidence. Exit code 2 alone is a query/open error,
+not proof of sleep. The full SMART query also uses no-check flags, closing the
+race where an active disk enters standby between the probe and measurement.
+Unsupported power detection aborts before a full query instead of falling through
+into a potentially waking read.
+
+A sleeping result is normal and sends no daily sleep notification. It does not
+replace `last-health.json`, advance accepted SMART baselines or invent zero
+counters/temperatures. The most recent successful measurement and timestamp stay
+available as historical data. A disconnected device, query error or unsupported
+bridge remains distinct from standby. A changed monitoring limitation warns once;
+known unsupported probing is not repeated until explicit compatibility testing.
+
+An explicit manual diagnostic can wake the disk. It need not mount the filesystem
+and does not start a backup. If left awake after diagnostics, the configured
+inactivity timer or an explicit `backup-standby` can return it to standby.
+The existing production-array SMART and continuous array watcher remain separate.
+
+The argument semantics follow the upstream [smartctl manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in),
+including the separate no-check statuses, explicit-device advice and ATA timer
+encoding. A USB bridge may still behave differently; hardware compatibility must
+be established on the actual enclosure.
+
+## Installation, migration and compatibility
+
+Upgrade the media host first and OMV second using the reviewed 3.0 checkout, outside
+maintenance. See the [main backup guide](media-backup.md#upgrade-both-hosts).
+The master OMV installer installs missing disk utilities through Debian's package
+manager: smartmontools, util-linux/mount and psmisc, plus hdparm or sg3-utils only
+when that alternative is configured. Other prerequisites retain their existing
+checks. Legacy maintenance-only installers remain non-overwriting/verify-only.
+Installation does not execute wake, mount, unmount or standby commands.
+
+Migration preserves the registered layout, data, fstab, SMART history and all
+identities. It does not automatically unmount or spin down a mounted disk.
+After migration, confirm the persistent alias and explicit type, review the
+existing OMV fstab entry and perform the following **explicit** compatibility test:
+
+```bash
+sudo /usr/local/sbin/torrent-guard-maintenance backup-power-status
+sudo /usr/local/sbin/torrent-guard-maintenance backup-unmount
+sudo /usr/local/sbin/torrent-guard-maintenance backup-power-test --confirm
+```
+
+The test requires the disk already unmounted, refuses active maintenance/backup/
+verification, exercises wake → registered mount → SMART → normal unmount → standby,
+and requires non-waking standby verification. It does not copy/delete media or
+create test files on USB. If a mounted disk is busy, stop and identify the user;
+never force it off. An unverified result preserves the limitation for review.
+No hardware compatibility command is run automatically during installation.
+
+## Manual commands
+
+Run on **OMV**. Status reads cached state without touching hardware. Mutating
+commands acquire maintenance, standalone-backup and array-writer exclusion;
+manual SMART is serialized with backup monitoring. Daily checks defer to an
+active backup/verification monitor.
+
+```bash
+sudo /usr/local/sbin/torrent-guard-maintenance backup-power-status
+sudo /usr/local/sbin/torrent-guard-maintenance backup-wake
+sudo /usr/local/sbin/torrent-guard-maintenance backup-mount
+sudo /usr/local/sbin/torrent-guard-maintenance backup-unmount
+sudo /usr/local/sbin/torrent-guard-maintenance backup-standby
+sudo /usr/local/sbin/torrent-guard-maintenance backup-health-no-wake
+sudo /usr/local/sbin/torrent-guard-maintenance backup-health --allow-wake
+sudo /usr/local/sbin/torrent-guard-maintenance backup-verify
+sudo /usr/local/sbin/torrent-guard-maintenance backup-verify --full
+```
+
+Manual verification uses the managed wake/mount/SMART/verify/report/unmount/standby
+lifecycle and a supervised worker. It does not repeat a backup or change its result.
+Verification reads media; it can update its own reports and power state. Preview
+remains an inventory-only command requiring an already mounted disk: explicitly
+mount first and return it to standby afterward when reviewing outside maintenance.
+
+## Dashboard, reporting and recovery
+
+The existing navy/cyan panel adds last-observed connection, mount and power state,
+policy enablement, standby result/errors, last verified standby/wake, latest
+successful SMART timestamp/temperature, backup peak temperature and monthly
+verification outcome. Sleeping-disk temperatures are clearly historical.
+No browser request initiates a device query, mount, read or wake; all values are
+host-persisted observations and may be stale between scheduled/explicit checks.
+
+Final media notifications include unmount outcome, whether standby was requested,
+and verified/unverified/failed status, alongside final/peak temperatures. Serious
+storage errors still alert immediately. Power-only failures produce a warning and
+preserve a successful backup result. Full logs/reports and private capability
+state remain under `/var/lib/torrent-guard-media-backup/`; never expose them as
+unrestricted root API data or delete baselines to reset power capability history.
+
+For a worker interrupted by host/coordinator failure, use the existing backup
+recovery workflow first. A busy inherited lock means a command may still exist;
+standby is withheld. Once workers/commands are gone and production safety permits
+restoration, explicit power commands can finish a deferred USB lifecycle. An
+interrupted manual verification likewise retains lock exclusion until its worker
+ends; do not force-unmount to recover it.
+
+If durable worker-exit and report evidence confirm a successful backup before
+interruption during power cleanup, recovery preserves that success and marks
+power cleanup unverified. Inspect cached power status before explicitly completing
+the deferred lifecycle; recovery never guesses that standby succeeded.
+
+Automated tests use synthetic devices, SMART JSON and mount/command responses,
+plus real fork/lock inheritance. They do not establish standby support, spin-up
+time, USB bridge behavior or XFS unmount reliability on real hardware. Validate
+these explicitly before relying on unattended power management.

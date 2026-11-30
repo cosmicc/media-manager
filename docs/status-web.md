@@ -197,3 +197,24 @@ pages; a large event count alone need not create a second page.
 Test grouping/counts, retained limits, expiry/future filtering, privacy redaction,
 reported filenames with spaces, all navigation boundaries, refresh/shrink,
 malicious strings as text, desktop/mobile overflow and clean browser console.
+
+## OMV media backup status (v3.0)
+
+The navy/cyan backup panel reads the existing host marker's bounded `media_backup`
+payload. OMV publishes sanitized observations through the restricted agent; the
+agent checks container identity and adds observed running states. Marker reads
+remain cached/read-only; no browser route starts SMART, transfers or maintenance.
+Only fixed fields, numeric measurements and filename basenames cross the boundary;
+full paths, serials, kernel diagnostics, keys and arbitrary exception text stay
+private. The marker limit is 64 KiB; public backup payload is capped at 48 KiB.
+Keep stale/missing/last-good readings explicit, transfer progress separate from
+coverage, and preserved details state on refresh. Test unavailable, idle, running,
+paused, failed and stale snapshots at desktop/mobile widths, including malicious
+filename text, temperature SVG, refresh and disclosure controls. See [backup workflow](media-backup.md).
+
+USB power/monthly fields are sanitized cached observations only. Display the
+observation timestamp, connection/mount/power state, standby result, explicit power
+errors and historical measurement timestamps/temperatures. Never issue power,
+SMART, mount or capacity probes while rendering/requesting status. Verify sleeping,
+disconnected, unsupported-probe and stale states on desktop/mobile; monthly size/
+timestamp results must not claim checksum verification.

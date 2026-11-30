@@ -15,7 +15,7 @@ import urllib.error
 
 from deletion import FileVerifier, identity
 
-LOG = logging.getLogger("torrent-guard")
+LOG = logging.getLogger("media-manager")
 ABSENCE_SECONDS = 900
 SCAN_SECONDS = 60
 MAX_FILES = 10000

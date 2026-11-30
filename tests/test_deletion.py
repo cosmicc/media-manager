@@ -83,7 +83,7 @@ class DeletionTests(unittest.TestCase):
             self.sidecar.unlink()
         self.qbit.delete_with_data.side_effect = delete
         self.request()
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=self.now + 5)
         self.assertFalse(self.guard.store.entries())
         self.assertTrue(any("independently verified absent" in line for line in logs.output))
@@ -91,7 +91,7 @@ class DeletionTests(unittest.TestCase):
 
     def test_leftovers_remain_pending_during_settle_then_are_removed(self):
         self.request()
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=self.now + 5)
         self.assertTrue(any("waiting for qBittorrent deletion settle period until" in line for line in logs.output))
         self.assertFalse(any(record.levelno >= logging.WARNING for record in logs.records))
@@ -133,7 +133,7 @@ class DeletionTests(unittest.TestCase):
         leftover = self.incomplete / "Movie.mkv.!qB"
         leftover.write_bytes(b"recorded incomplete payload")
         self.request()
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 120)
         self.assertFalse(self.path.exists())
         self.assertFalse(self.sidecar.exists())
@@ -183,7 +183,7 @@ class DeletionTests(unittest.TestCase):
         self.arr.blocklist_and_remove.assert_called_once_with(42)
         self.arr.reset_mock()
         self.qbit.reset_mock()
-        with patch.object(self.guard.verifier, "remove") as remove, self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with patch.object(self.guard.verifier, "remove") as remove, self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 120)
         remove.assert_not_called()
         self.arr.imported_history.assert_not_called()
@@ -200,7 +200,7 @@ class DeletionTests(unittest.TestCase):
     def test_disabled_local_cleanup_keeps_evidence_and_files(self):
         self.guard.config = replace(self.cfg, cleanup_leftovers=False)
         self.request()
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 1000)
         self.assertTrue(any("automatic leftover cleanup disabled (CLEANUP_LEFTOVERS=false)" in line for line in logs.output))
         self.assertTrue(any("compose.cleanup.yaml" in line for line in logs.output))
@@ -366,7 +366,7 @@ class DeletionTests(unittest.TestCase):
         self.request()
         self.qbit.torrents.return_value = [{**self.queued_torrent(), "content_path": self.torrent["content_path"]}]
         self.qbit.files.return_value = []
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 120)
         self.assertTrue(any("live torrent reserves recorded download path" in line for line in logs.output))
         self.assertTrue(self.path.exists())
@@ -427,7 +427,7 @@ class DeletionTests(unittest.TestCase):
                    "name": "Waiting for metadata", "content_path": "/downloads/completed/Waiting"}
         self.qbit.torrents.return_value = [blocker]
         self.qbit.files.return_value = []
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 120)
         output = "\n".join(logs.output)
         self.assertIn("name='Movie'", output)
@@ -441,7 +441,7 @@ class DeletionTests(unittest.TestCase):
         self.guard.poll(now=self.now + 125)
         self.assertEqual(self.qbit.files.call_count, count)
         self.assertTrue(self.path.exists())
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 180)
         self.assertTrue(any("retry_in=120s" in line for line in logs.output))
         # Removal resumes automatically when ownership can be established.
@@ -487,7 +487,7 @@ class DeletionTests(unittest.TestCase):
         self.request()
         self.guard.store.db.close()
         self.guard = Guard(self.cfg, self.qbit, {"RADARR": self.arr})
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=self.now + 120)
         output = "\n".join(logs.output)
         self.assertIn("CLEANED [RADARR]", output)
@@ -538,7 +538,7 @@ class DeletionTests(unittest.TestCase):
 
     def test_nfs_unsupported_rename_uses_guarded_fallback_and_finishes(self):
         self.request()
-        with patch("deletion.rename_exclusive", side_effect=OSError(errno.EINVAL, "Invalid argument")), self.assertLogs("torrent-guard", level="INFO") as logs:
+        with patch("deletion.rename_exclusive", side_effect=OSError(errno.EINVAL, "Invalid argument")), self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.poll(now=self.now + 120)
         self.assertFalse(self.path.exists())
         self.assertFalse(self.sidecar.exists())
@@ -595,7 +595,7 @@ class DeletionTests(unittest.TestCase):
             replacement.write_bytes(b"replacement during rename")
             os.replace(replacement, self.path)
             rename_exclusive(source_fd, source, target_fd, target)
-        with patch("deletion.rename_exclusive", side_effect=swap), self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with patch("deletion.rename_exclusive", side_effect=swap), self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard.poll(now=self.now + 120)
         self.assertIn("quarantined object changed", "\n".join(logs.output))
         self.assertIn("inode: saved=", "\n".join(logs.output))

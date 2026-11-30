@@ -1,7 +1,7 @@
 # Automatic orphan removal only within these four dedicated download folders.
 # docker compose -f compose.yaml -f compose.orphans.yaml up -d --build --force-recreate
 services:
-  torrent-guard:
+  media-manager:
     environment:
       ORPHAN_CLEANUP: "true"
     volumes:

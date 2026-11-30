@@ -141,13 +141,13 @@ class HistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             handler = StatusHistory(Path(directory) / "history.sqlite3")
             handler.database.close()
-            with self.assertLogs("torrent-guard", level="ERROR") as logs:
+            with self.assertLogs("media-manager", level="ERROR") as logs:
                 handler.emit(logging.makeLogRecord({"msg": "CLEANED example", "levelno": logging.INFO}))
             self.assertIn("monitoring counts may be incomplete", logs.output[0])
             handler.close()
 
     def test_warning_output_threshold_still_collects_info_statistics(self):
-        logger = logging.getLogger("torrent-guard")
+        logger = logging.getLogger("media-manager")
         handlers, level = logger.handlers[:], logger.level
         logger.handlers.clear()
         console = Mock(spec=logging.Handler, level=logging.WARNING)

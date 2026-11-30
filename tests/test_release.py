@@ -23,11 +23,11 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for filename, contents in {"VERSION": "0.4\n", "guard.py": 'VERSION = "0.4"\n',
-                                       "compose.yaml": "    image: torrent-guard:0.4\n",
+                                       "compose.yaml": "    image: media-manager:0.4\n",
                                        "CHANGELOG.md": self.entry}.items():
                 (root / filename).write_text(contents, encoding="utf-8")
             self.assertEqual(release_notes(root), self.entry)
-            (root / "compose.yaml").write_text("    image: torrent-guard:0.3.1\n", encoding="utf-8")
+            (root / "compose.yaml").write_text("    image: media-manager:0.3.1\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "image tag"):
                 release_notes(root)
 

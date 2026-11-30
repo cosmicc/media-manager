@@ -36,7 +36,7 @@ class InstallerFixture(unittest.TestCase):
         state = self.root / "guard-state"
         state.mkdir()
         self.rows = [{"Name": "/sonarr"}, {"Name": "/radarr"},
-                     {"Name": "/torrent-guard", "Mounts": [{"Type": "bind", "Destination": "/state", "Source": str(state), "RW": True}]}]
+                     {"Name": "/media-manager", "Mounts": [{"Type": "bind", "Destination": "/state", "Source": str(state), "RW": True}]}]
         real_lstat = Path.lstat
 
         def fixture_owner(path):

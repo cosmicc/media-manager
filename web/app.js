@@ -198,6 +198,137 @@ function decisionColor(decision) {
   if (decision === "Dry run") return "dry";
   return ["Cleaned", "Validated"].includes(decision) ? "good" : "warn";
 }
+// OMV observations arrive through the host's existing cached maintenance marker.
+// Refreshes render text and graphs only; this panel has no control endpoints.
+function backupDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds >= 86400) return `${Math.floor(seconds/86400)}d ${Math.floor(seconds%86400/3600)}h`;
+  if (seconds >= 3600) return `${Math.floor(seconds/3600)}h ${Math.floor(seconds%3600/60)}m`;
+  if (seconds >= 60) return `${Math.floor(seconds/60)}m ${Math.floor(seconds%60)}s`;
+  return `${Math.floor(seconds)}s`;
+}
+function renderBackup(maintenance, now) {
+  const backup = maintenance?.media_backup;
+  const metrics = $("backup-metrics");
+  for (const id of ["backup-metrics", "backup-progress", "backup-coverage", "backup-counts", "backup-temperature", "backup-health", "backup-history"])
+    $(id).replaceChildren();
+  $("backup-state").textContent = backup ? (backup.enabled ? backup.result || backup.progress?.status || backup.status : "Disabled") : "Not configured";
+  if (!backup) {
+    $("backup-schedule").textContent = "OMV media backup status is unavailable. Upgrade both host helpers and validate registration to enable it.";
+    return;
+  }
+  const stale = !Number.isFinite(backup.updated_at) || now - backup.updated_at > 120;
+  $("backup-state").className = backup.result === "failed" || stale ? "warn" : "good";
+  $("backup-schedule").textContent = `${backup.weekday || "Thursday"} · next session ${backup.next_session || "—"} · starts after all planned SnapRAID jobs finish.` +
+    (stale ? " Last-known observations; OMV status is stale." : "") +
+    (backup.missed_slots?.length ? " Missed weekly sessions: " + backup.missed_slots.join(", ") + ". Run manually after review." : "");
+  const progress = backup.progress || {};
+  const active = maintenance.active && ["running", "paused"].includes(progress.status) && !stale;
+  const reading = active ? progress : backup.last_run || progress;
+  const health = reading.health || backup.last_health?.health || {};
+  const current = health.final || {};
+  function metric(container, label, value) {
+    const item = node("div", undefined, "backup-metric");
+    item.append(node("dt", label), node("dd", value == null ? "—" : String(value)));
+    container.append(item);
+  }
+  for (const [key, label] of [["sync", "SnapRAID sync"], ["scrub", "SnapRAID scrub"]])
+    metric(metrics, label, backup.jobs?.[key] ? `${backup.jobs[key]}${Number.isFinite(backup.job_seconds?.[key]) ? " · " + backupDuration(backup.job_seconds[key]) : ""}` : "Not scheduled");
+  metric(metrics, "Maintenance", maintenance.active ? "Active · " + maintenance.detail : "Inactive");
+  metric(metrics, "Sonarr / Radarr", (typeof backup.sonarr_running === "boolean" && typeof backup.radarr_running === "boolean") ? `Sonarr ${backup.sonarr_running ? "running" : "stopped"} · Radarr ${backup.radarr_running ? "running" : "stopped"}` : "Unverified");
+  metric(metrics, "Restoration", backup.restoration_confirmed == null ? "Unverified" : backup.restoration_confirmed ? "Confirmed" : "Pending");
+  const failure = backup.failure_code || backup.last_run?.failure_code;
+  if (failure) metric(metrics, "Last backup failure", failure.replaceAll("_", " "));
+  metric(metrics, "media-manager", maintenance.active ? "Suspended" : "Processing enabled");
+  metric(metrics, "Elapsed backup", backupDuration(reading.elapsed_seconds));
+  metric(metrics, "Transferred", size(reading.bytes_transferred));
+  metric(metrics, "Current transfer rate", Number.isFinite(reading.current_bytes_per_second) ? (reading.current_bytes_per_second / 2**20).toFixed(1) + " MiB/s" : "—");
+  metric(metrics, "Average transfer rate", Number.isFinite(reading.average_bytes_per_second) ? (reading.average_bytes_per_second / 2**20).toFixed(1) + " MiB/s" : "—");
+  metric(metrics, "USB available", size(reading.free_bytes));
+  metric(metrics, "USB capacity", size(reading.capacity_bytes));
+  metric(metrics, "Reserve", size(reading.reserve_bytes));
+  metric(metrics, "Current file", active ? progress.current_file || "Inventory / finalization" : "—");
+  metric(metrics, "Current file progress", active ? size(progress.file_bytes) + " / " + size(progress.file_size) : "—");
+  metric(metrics, "Files copied / planned", reading.files_planned == null ? "—" : `${reading.files_completed ?? 0} / ${reading.files_planned}`);
+  metric(metrics, "Estimated remaining", active ? backupDuration(reading.eta_seconds) : "—");
+  if (Number.isFinite(reading.planned_bytes) && reading.planned_bytes > 0) {
+    const bar = node("progress"); bar.max = reading.planned_bytes;
+    bar.value = Math.min(reading.bytes_transferred || 0, bar.max);
+    bar.setAttribute("aria-label", "Bytes transferred out of planned transfer volume");
+    $("backup-progress").append(bar, node("p", `${Math.min(100, 100 * bar.value / bar.max).toFixed(0)}% of planned transfer volume copied`, "note"));
+  }
+  for (const [key, label] of [["movies", "Movies"], ["tv_shows", "Television"]]) {
+    const value = reading.coverage?.[key];
+    const row = node("div");
+    row.append(node("p", `${label} coverage · ${value == null ? "unavailable" : value.toFixed(1) + "%"}`));
+    if (Number.isFinite(value)) {
+      const bar = node("progress"); bar.max = 100; bar.value = value;
+      bar.setAttribute("aria-label", label + " backup coverage"); row.append(bar);
+    }
+    $("backup-coverage").append(row);
+  }
+  for (const [category, label] of [["movies", "Movies"], ["tv_shows", "Television"]]) {
+    for (const key of ["added", "replaced", "upgraded", "unchanged", "deleted", "evicted", "skipped"])
+      metric($("backup-counts"), `${label} ${key}`, reading.counts?.[key + "_" + category]);
+  }
+  metric($("backup-counts"), "Movies blocked by capacity", reading.counts?.blocked_movies);
+  metric($("backup-counts"), "Observed space released", size(reading.counts?.reclaimed_bytes));
+  const power = backup.power_management || {};
+  metric(metrics, "USB power management", power.enabled == null ? "Unavailable" : power.enabled ? "Enabled" : "Disabled");
+  metric(metrics, "USB device (last observed)", power.connected == null ? "Unknown" : power.connected ? "Connected" : "Disconnected");
+  metric(metrics, "USB filesystem (last observed)", power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted");
+  metric(metrics, "USB power (last observed)", power.power_state || "Unknown");
+  metric(metrics, "Standby result", power.standby_result?.replaceAll("_", " ") || "—");
+  if (power.last_error) metric(metrics, "USB power issue", power.last_error.replaceAll("_", " "));
+  const monthly = backup.monthly_verification || {};
+  metric(metrics, "Monthly verification", monthly.enabled ? `First ${backup.weekday || "Thursday"} after backup · ${monthly.full_checksums ? "SHA-256 checksums" : "sizes and timestamps"}` : "Disabled");
+  if (monthly.status) metric(metrics, "Monthly verification result", `${monthly.verification_month || ""} · ${monthly.status}`);
+  if (active && progress.activity === "verify") metric(metrics, "Current activity", "Verifying backup files");
+  const cells = $("backup-health");
+  metric(cells, active ? "USB SMART" : "USB SMART (last measurement)", health.failed ? "Failure · inspect OMV report" : current.status || "Unavailable");
+  metric(cells, active ? "Current temperature" : "Historical measured temperature", current.temperature_c == null ? "—" : current.temperature_c + "°C");
+  metric(cells, "Peak temperature", health.max_temperature_c == null ? "—" : health.max_temperature_c + "°C");
+  metric(cells, "Samples / thermal pauses", `${health.samples ?? "—"} / ${health.pause_count ?? "—"}`);
+  metric(cells, "Thermal pause time", backupDuration(health.pause_seconds));
+  for (const [key, label] of [["timeout_3", "Command timeouts"], ["hardware_resets", "Hardware resets"], ["command_resets", "Command-interrupting resets"], ["pending", "Pending sectors"], ["reallocated", "Reallocated sectors"], ["uncorrectable", "Uncorrectable sectors"], ["crc", "Interface CRC errors"]])
+    metric(cells, label, current[key]);
+  const samples = (health.temperature_history || []).filter(s => Number.isFinite(s.temperature_c));
+  if (samples.length > 1) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 640 180"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "USB temperature history; samples from " + samples[0].temperature_c + " to " + samples.at(-1).temperature_c + " degrees Celsius");
+    const low = Math.min(30, ...samples.map(s => s.temperature_c)), high = Math.max(65, ...samples.map(s => s.temperature_c));
+    const y = temp => 150 - (temp-low)/(high-low)*130;
+    for (const [temp, cls] of [[backup.temperature_warn_c ?? 45, "temperature-warn"], [backup.temperature_pause_c ?? 55, "temperature-pause"]]) {
+      const line = document.createElementNS(svg.namespaceURI, "line");
+      for (const [key, value] of Object.entries({x1: 20, x2: 620, y1: y(temp), y2: y(temp)})) line.setAttribute(key, value);
+      line.setAttribute("class", cls); svg.append(line);
+      const label = document.createElementNS(svg.namespaceURI, "text"); label.setAttribute("x", 22); label.setAttribute("y", y(temp)-4); label.textContent = temp + "°C"; svg.append(label);
+    }
+    const line = document.createElementNS(svg.namespaceURI, "polyline");
+    line.setAttribute("points", samples.map((s, i) => `${20+i/(samples.length-1)*600},${y(s.temperature_c)}`).join(" "));
+    line.setAttribute("class", "temperature-line"); svg.append(line);
+    for (const [entry, x, anchor] of [[samples[0], 20, "start"], [samples.at(-1), 620, "end"]]) {
+      const label = document.createElementNS(svg.namespaceURI, "text");
+      label.setAttribute("x", x); label.setAttribute("y", 174); label.setAttribute("text-anchor", anchor);
+      label.textContent = timeFormat.format(new Date(entry.at*1000)); svg.append(label);
+    }
+    $("backup-temperature").append(node("h3", "USB temperature history"), svg);
+  } else empty($("backup-temperature"), "Temperature history appears after multiple observations.");
+  metric(cells, "Last successful SMART temperature", power.last_temperature_c == null ? "—" : power.last_temperature_c + "°C (historical)");
+  metric(cells, "Last backup peak temperature", power.last_backup_peak_c == null ? "—" : power.last_backup_peak_c + "°C");
+  for (const [label, at] of [["Last verified standby", power.last_standby_at], ["Last successful wake", power.last_wake_at], ["Last successful SMART measurement", power.last_smart_at], ["Power-state observation", power.updated_at], ["Monthly verification completed", monthly.finished_at]]) {
+    const item = node("p", label + ": ");
+    if (Number.isFinite(at)) item.append(stamp(at)); else item.append(document.createTextNode("—"));
+    $("backup-history").append(item);
+  }
+  for (const [label, report] of [["Last attempt", backup.last_run], ["Last success", backup.last_success], ["Independent USB health", backup.last_health]]) {
+    const item = node("p", label + ": ");
+    if (report?.finished_at) item.append(stamp(report.finished_at)); else item.append(document.createTextNode("—"));
+    $("backup-history").append(item);
+  }
+}
+
 function renderMetrics(history) {
   const counts = history?.available ? history.windows[hours] : null;
   $("metrics").replaceChildren(
@@ -318,6 +449,7 @@ function render(data) {
   current = data;
   renderRecovery(data.record_actions);
   renderRemovalRules(data.removal_rules);
+  renderBackup(data.maintenance, data.served_at || Date.now()/1000);
   $("version").textContent = data.version ? "v" + data.version : "—";
   const cacheAge = data.cache_age_seconds;
   $("updated").textContent =

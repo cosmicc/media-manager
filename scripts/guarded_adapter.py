@@ -12,7 +12,7 @@ import tempfile
 from scripts.maintenance_install import InstallError
 
 
-MARKER = '# Torrent Guard check-sync adapter v1'
+MARKER = '# media-manager check-sync adapter v1'
 ORIGINAL_LIMITS = '''check_thresholds() {
   (( DIFF_ADDED <= MAX_ADDED )) || fail "Added $DIFF_ADDED exceeds $MAX_ADDED; review manually."
   (( DIFF_REMOVED <= MAX_REMOVED )) || fail "Removed $DIFF_REMOVED exceeds $MAX_REMOVED; review manually."
@@ -22,7 +22,7 @@ ORIGINAL_LIMITS = '''check_thresholds() {
   (( DIFF_RESTORED <= MAX_RESTORED )) || fail "Restored $DIFF_RESTORED exceeds $MAX_RESTORED; review manually."
   (( DIFF_RELOCATED <= MAX_COPIED )) || fail "Relocated $DIFF_RELOCATED exceeds $MAX_COPIED; review manually."
 }'''
-FUNCTIONS = r'''# Torrent Guard check-sync adapter v1
+FUNCTIONS = r'''# media-manager check-sync adapter v1
 # Structured counts precede threshold failures; original limits remain in force.
 tg_diff_report() {
   local variable n key limit separator
@@ -32,7 +32,7 @@ tg_diff_report() {
     [[ "$n" =~ ^(0|[1-9][0-9]{0,11})$ ]] || fail "Invalid numeric diff count/limit."
     printf -v "$variable" '%s' "$((10#$n))"
   done
-  limit="${TORRENT_GUARD_DIFF_MAX_PERCENT:-5}"
+  limit="${MEDIA_MANAGER_DIFF_MAX_PERCENT:-5}"
   [[ "$limit" =~ ^[0-9]{1,3}$ ]] || fail "Invalid changed-file percentage limit."
   limit="$((10#$limit))"
   (( limit >= 1 && limit <= 100 )) || fail "Changed-file percentage must be 1 through 100."
@@ -72,9 +72,47 @@ GATE = '''  check-sync)
     ;;
 '''
 
+# Shared exclusion with the USB worker. The directory is root-owned/private;
+# no untrusted user can substitute this lock or its parent.
+BACKUP_LOCK_BLOCK = '''# media-manager media backup exclusion v1
+case "$MODE" in
+  sync|scrub)
+    [[ -d /var/lib/torrent-guard-maintenance-array && ! -L /var/lib/torrent-guard-maintenance-array ]] || fail "Maintenance lock directory unavailable."
+    [[ "$(stat -c '%u:%a' /var/lib/torrent-guard-maintenance-array)" == "0:700" ]] || fail "Maintenance lock directory is not private/root-owned."
+    exec 8>>/var/lib/torrent-guard-maintenance-array/media-array.lock
+    flock -n 8 || fail "Media backup or another guarded array job is active."
+    ;;
+esac
+'''
+
+
+def add_backup_exclusion(text: str) -> str:
+    """Extend the recognized script with shared array/USB writer exclusion."""
+    legacy = BACKUP_LOCK_BLOCK.replace('media-manager', 'Torrent Guard')
+    if '# Torrent Guard media backup exclusion v1' in text:
+        if text.count(legacy) != 1:
+            raise InstallError('Legacy shared backup exclusion differs; preserve it for review')
+        text = text.replace(legacy, BACKUP_LOCK_BLOCK)
+    marker = '# media-manager media backup exclusion v1'
+    if marker in text:
+        if text.count(BACKUP_LOCK_BLOCK) != 1:
+            raise InstallError('Shared backup exclusion differs; preserve it for review')
+        return text
+    boundary = '\npreflight\ncase "$MODE" in\n'
+    if text.count(boundary) != 1:
+        raise InstallError('Guarded execution boundary is unrecognized; no lock changes made')
+    return text.replace(boundary, '\n' + BACKUP_LOCK_BLOCK + boundary)
+
 
 def adapt_guarded(text: str) -> str:
     """Produce an idempotent additive patch only for the recognized guarded workflow."""
+    # Upgrade only the exact previously generated block. A changed legacy gate
+    # must still fail closed instead of becoming a second, bypassed adapter.
+    legacy = FUNCTIONS.replace('media-manager', 'Torrent Guard').replace('MEDIA_MANAGER_DIFF_MAX_PERCENT', 'TORRENT_GUARD_DIFF_MAX_PERCENT')
+    if '# Torrent Guard check-sync adapter v1' in text:
+        if text.count(legacy) != 1:
+            raise InstallError('Legacy guarded adapter differs; preserve it for review')
+        text = text.replace(legacy, FUNCTIONS)
     if not re.search(r'^CONF=(?:/[A-Za-z0-9_./:+-]+|"/[A-Za-z0-9_./:+-]+")$', text, re.MULTILINE):
         raise InstallError('Shared guarded configuration assignment is unsupported; preserved for review')
     updated_limits = ORIGINAL_LIMITS.replace('check_thresholds() {\n', 'check_thresholds() {\n  tg_diff_report\n')
@@ -83,7 +121,7 @@ def adapt_guarded(text: str) -> str:
         if (text.count(FUNCTIONS) != 1 or text.count(updated_limits) != 1 or text.count(GATE) != 1
                 or 'case "$MODE" in preflight|diff|check-sync|sync|scrub) ;; *)' not in text):
             raise InstallError('Installed guarded adapter differs; preserve it for review')
-        return text
+        return add_backup_exclusion(text)
     required = ('case "$MODE" in preflight|diff|sync|scrub) ;; *)',
                 '\npreflight\ncase "$MODE" in\n',
                 '  sync)\n    state_status\n    scan_diff\n    check_thresholds\n',
@@ -93,7 +131,7 @@ def adapt_guarded(text: str) -> str:
         raise InstallError('Shared guarded script is unrecognized; no array checks or limits were changed')
     result = text.replace('preflight|diff|sync|scrub', 'preflight|diff|check-sync|sync|scrub')
     result = result.replace(ORIGINAL_LIMITS, FUNCTIONS + '\n' + updated_limits)
-    return result.replace('  sync)\n    state_status', GATE + '  sync)\n    state_status', 1)
+    return add_backup_exclusion(result.replace('  sync)\n    state_status', GATE + '  sync)\n    state_status', 1))
 
 
 def install_guarded_adapter(installer) -> None:

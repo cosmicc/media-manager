@@ -11,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from maintenance import atomic_json, ssh_command, pushover_keys
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_adapter import install_guarded_adapter
-from scripts.maintenance_install import ARRAY_HELPER, ARRAY_SOURCE, FORCED, HELPER, SOURCE, USER, Installer, InstallError, public_key
+from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, FORCED, HELPER, SOURCE, USER, Installer, InstallError, public_key
 from scripts.maintenance_uninstall import Uninstaller
 
 
@@ -62,9 +63,37 @@ def update_checkout(root: Path, execute=run) -> bool:
 class UpgradeInstaller(Installer):
     """Upgrade app-owned code while retaining the low-level installers' strict mode."""
 
+    def schedule(self, filename: str, content: str) -> None:
+        """Rebrand only an exact owned cron header, retaining its command/schedule."""
+        path = self.paths.path(filename)
+        desired = content.encode()
+        if not self.existing(path) or path.read_bytes() == desired:
+            self.file(path, desired, 0o644)
+            return
+        details = self.info(path)
+        legacy = content.replace('media-manager', 'Torrent Guard').encode()
+        if path.read_bytes() != legacy:
+            raise InstallError('Existing cron file differs; preserve it for review')
+        descriptor, temporary = tempfile.mkstemp(prefix='.mm-cron-', dir=path.parent)
+        try:
+            os.fchmod(descriptor, details.st_mode & 0o777)
+            with os.fdopen(descriptor, 'wb') as stream:
+                stream.write(desired)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self.info(path)
+            if path.read_bytes() != legacy:
+                raise InstallError('Cron file changed during setup; preserved for review')
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
     def helper(self) -> None:
         """Validate the complete bundle before upgrading the sidecar, then entry point."""
-        bundle = ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
+        backup_definitions = ({'BackupError', 'atomic_json'}, {'HealthMonitor', 'parse_smart'}, {'Mirror', 'inventory'},
+                              {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'})
+        bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
+                       for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (HELPER, SOURCE, 0o755, {"Coordinator", "read_maintenance"}))
         for target, source, mode, required in bundle:
             path = self.paths.path(target)
@@ -183,7 +212,12 @@ def idle_setup(role: str):
             state = checks.json_data(private / "state.json")
             if state is not None and (state.get("schema") != 1 or state.get("active") is not False):
                 raise InstallError("Maintenance started during setup; rerun after it finishes")
-            yield
+            if role == 'omv':
+                from media_backup_control import backup_lock
+                with backup_lock():
+                    yield
+            else:
+                yield
 
 
 def configure_omv_schedule(installer: Installer, execute=run) -> None:
@@ -249,8 +283,9 @@ def configure_omv_schedule(installer: Installer, execute=run) -> None:
     if not coordinated and defaults["uuid"] in {job["uuid"] for job in jobs}:
         raise InstallError("OMV new-job defaults identify an existing job; no schedule was changed")
     desired = {**defaults, **SCHEDULE}
+    desired.update(comment="media-manager coordinated SnapRAID maintenance")
     if not coordinated:
-        desired.update(comment="Torrent Guard coordinated SnapRAID maintenance", sendemail=True)
+        desired.update(sendemail=True)
     originals = {job["uuid"]: job for job in saved["original_jobs"]}
     for job in direct:
         originals.setdefault(job["uuid"], job)
@@ -289,9 +324,42 @@ def configure_omv_schedule(installer: Installer, execute=run) -> None:
     installer.output("OMV schedule is configured: daily 02:01 sync; Monday scrub plus automatic daily catch-up (>20% to <=5% by default); coordinated from 02:00 Eastern.")
 
 
+def install_power_dependencies(installer: UpgradeInstaller, settings: dict) -> None:
+    """Install only missing OMV power tools; no device command runs at setup."""
+    media = settings.get('media_backup', {})
+    if not isinstance(media, dict):
+        raise InstallError('media_backup configuration must be an object')
+    from media_backup_power import configuration as power_configuration
+    from media_backup_common import BackupError
+    try:
+        power = power_configuration(media.get('power_management'))
+    except BackupError as exc:
+        raise InstallError('Invalid USB power configuration; no packages changed') from exc
+    method = power['method'] if power['enabled'] else 'smartctl'
+    tools = {'smartctl':'smartmontools', 'fuser':'psmisc', 'findmnt':'util-linux',
+             'lsblk':'util-linux', 'mount':'mount', 'umount':'mount'}
+    if method == 'hdparm':
+        tools['hdparm'] = 'hdparm'
+    elif method == 'sg_start':
+        tools['sg_start'] = 'sg3-utils'
+    elif method != 'smartctl':
+        raise InstallError('Unknown USB standby method; no packages changed')
+    packages = sorted({package for command, package in tools.items() if not shutil.which(command)})
+    if packages:
+        installer.required(('apt-get',))
+        installer.output('Installing missing OMV disk power tools: ' + ', '.join(packages))
+        installer.run(['apt-get', 'install', '--yes', '--no-install-recommends', *packages], timeout=600)
+    installer.required(tuple(tools))
+
+
 def install_omv(installer: UpgradeInstaller, execute=run) -> None:
     """Generate/keep its key, enroll once using admin SSH, then activate scheduling."""
-    installer.required(("ssh", "ssh-keygen", "ssh-keyscan", "omv-confdbadm", "omv-salt", "bash", "smartctl", "findmnt"))
+    initial = {}
+    if installer.paths.config.exists():
+        installer.info(installer.paths.config, private=True)
+        initial = json.loads(installer.paths.config.read_text())
+    install_power_dependencies(installer, initial)
+    installer.required(("ssh", "ssh-keygen", "ssh-keyscan", "omv-confdbadm", "omv-salt", "bash", "smartctl", "findmnt", "lsblk", "flock", "sync", "stat", "systemctl"))
     for script in ("/usr/local/sbin/snapraid-guarded-sync", "/usr/local/sbin/snapraid-guarded-scrub"):
         if not Path(script).is_file() or not os.access(script, os.X_OK):
             raise InstallError("The existing guarded SnapRAID script is required: " + script)
@@ -375,7 +443,9 @@ def install_omv(installer: UpgradeInstaller, execute=run) -> None:
         installer.file(watch_lock, b'', 0o600, private=True)
     else:
         installer.info(watch_lock, private=True)
-    installer.file(installer.paths.path(WATCH_CRON), WATCH_SCHEDULE.encode(), 0o644)
+    installer.schedule(WATCH_CRON, WATCH_SCHEDULE)
+    from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
+    installer.schedule(HEALTH_CRON, HEALTH_SCHEDULE)
     configure_omv_schedule(installer, execute)
     installer.output("OMV installation/upgrade complete. No manual key copying or return installer pass is needed.")
 

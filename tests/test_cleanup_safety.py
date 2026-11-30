@@ -242,10 +242,10 @@ class CleanupSafetyTests(unittest.TestCase):
         self.guard.filesystem_retries = {"pending": (1, self.now + 60, "test")}
         self.guard.cleanup_retries = {"pending": (1, self.now + 60, "test")}
         before = self.guard.store.db.total_changes
-        with self.assertLogs("torrent-guard", level="INFO") as logs:
+        with self.assertLogs("media-manager", level="INFO") as logs:
             self.guard.log_status()
         self.assertEqual(logs.output, [
-            "INFO:torrent-guard:STATUS pending_deletion=1 verifying_deletion=1 "
+            "INFO:media-manager:STATUS pending_deletion=1 verifying_deletion=1 "
             "waiting_for_import=1 import_grace=1 metadata_waits=1 filesystem_holds=1 cleanup_retries=1"])
         self.assertEqual(before, self.guard.store.db.total_changes)
         self.qbit.torrents.assert_not_called()

@@ -1,7 +1,7 @@
-# Install or upgrade Torrent Guard
+# Install or upgrade media-manager
 
 Run the installer on **both servers, media host first**. It installs or upgrades
-Torrent Guard and its SnapRAID maintenance integration. Future upgrades use the
+media-manager and its SnapRAID maintenance integration. Future upgrades use the
 same installer commands; existing settings, keys and journals are preserved.
 
 Before starting: both hosts need Git, Python 3.10+ and root/sudo access.
@@ -13,8 +13,8 @@ The media host needs Docker Compose, an existing SSH server, and the existing
 ## 1. Media Docker server
 
 ```bash
-git clone https://github.com/cosmicc/torrent-guard.git
-cd torrent-guard
+git clone https://github.com/cosmicc/media-manager.git
+cd media-manager
 sudo python3 install.py media
 ```
 
@@ -27,8 +27,8 @@ On first installation it asks only for missing settings and cleanup choices.
 ## 2. OMV server
 
 ```bash
-git clone https://github.com/cosmicc/torrent-guard.git
-cd torrent-guard
+git clone https://github.com/cosmicc/media-manager.git
+cd media-manager
 sudo python3 install.py omv
 ```
 
@@ -57,6 +57,9 @@ this monitoring active. See [drive monitoring](docs/array-monitoring.md) and
 
 ## Future upgrades
 
+For v3.0's repository and Docker rename, follow the [rename upgrade notes](docs/rename-upgrade.md).
+Existing checkout directories and all saved state/configuration filenames can stay as they are.
+
 In the existing checkout, run `sudo python3 install.py media` on the media host,
 then `sudo python3 install.py omv` on OMV. Each command fetches current `main`
 and upgrades that host. For an older checkout without `install.py`, run
@@ -69,3 +72,18 @@ by setting `DRY_RUN=false` in `.env` and rerunning the media installer.
 
 For custom layouts, recovery, manual commands or uninstalling, use the
 [installation supplement](INSTALL_SUPPLEMENT.md) and [maintenance reference](docs/maintenance.md).
+
+## Optional weekly media backup
+
+Upgrade both hosts as above. On OMV, follow the [backup migration and setup
+instructions](docs/media-backup.md#upgrade-both-hosts). Backups remain disabled
+until explicit registration/validated migration; installation never copies or
+deletes backup media. The existing Thursday phase runs after SnapRAID, with no
+separate weekly timer. See the [existing-installation example](docs/media-backup-example.md).
+
+USB power management uses the existing UUID/by-id registration and OMV fstab.
+The master OMV installer installs missing disk utilities (plus the configured
+alternative standby tool); it does not run disk power commands. Perform the
+[explicit compatibility test](docs/media-backup-power.md#installation-migration-and-compatibility)
+outside maintenance before unattended use. Monthly size/timestamp verification
+shares the first Thursday backup session and its USB wake/standby cycle.

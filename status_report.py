@@ -233,7 +233,7 @@ class StatusHistory(logging.Handler):
                 self.last_failure = record.created
                 self.reporting_failure = True
                 try:
-                    logging.getLogger("torrent-guard").error("Status history unavailable; monitoring counts may be incomplete")
+                    logging.getLogger("media-manager").error("Status history unavailable; monitoring counts may be incomplete")
                 finally:
                     self.reporting_failure = False
 
@@ -245,7 +245,7 @@ class StatusHistory(logging.Handler):
 
 def enable_history(state_db: str) -> None:
     """Observe INFO events even when console/audit verbosity is WARNING."""
-    logger = logging.getLogger("torrent-guard")
+    logger = logging.getLogger("media-manager")
     level = logger.level
     handler = StatusHistory(history_path(state_db))
     for output in logger.handlers:
@@ -292,10 +292,10 @@ def probe_drive(path: Path, write: bool = False, match: Path | None = None) -> d
             name = ".torrent-guard-status-" + uuid.uuid4().hex
             descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             try:
-                os.write(descriptor, b"Torrent Guard status probe\n")
+                os.write(descriptor, b"media-manager status probe\n")
                 os.fsync(descriptor)
                 os.lseek(descriptor, 0, os.SEEK_SET)
-                if os.read(descriptor, 64) != b"Torrent Guard status probe\n":
+                if os.read(descriptor, 64) != b"media-manager status probe\n":
                     raise DiagnosticError("write probe readback failed")
             finally:
                 try:

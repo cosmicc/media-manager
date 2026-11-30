@@ -164,7 +164,7 @@ Optional top-level settings in `/etc/torrent-guard-maintenance.json` are:
 
 The percentage is frozen per session and passed to both the read-only gate and
 actual guarded sync. Standalone/manual guarded sync defaults to 5% unless its
-explicit environment sets `TORRENT_GUARD_DIFF_MAX_PERCENT`. SMART collection also
+explicit environment sets `MEDIA_MANAGER_DIFF_MAX_PERCENT`. SMART collection also
 has an overall five-minute budget; command/output timeouts remain incomplete
 rather than becoming healthy evidence. A failed-read timeout kills its read-only
 process group; ordinary authorized sync/scrub jobs retain their original run-to-
@@ -178,3 +178,21 @@ helper code, but preserves SMART history, original-script backups and the shared
 guarded script, including its stronger percentage guard. Original scripts are
 never automatically rolled back. Inspect/export those retained records before
 any separately authorized manual removal or restoration.
+
+## Separate USB backup health
+
+The [weekly media backup](media-backup.md) has independent USB SMART, thermal
+protection and a 07:00 Eastern health check. USB incidents do not authorize or
+block production sync/scrub by themselves. Production array/source uncertainty
+still retains maintenance holds. Do not add the backup disk to array inventory
+or let USB baseline acknowledgement clear production SMART history.
+
+The recognized guarded adapter also adds shared `flock` exclusion for sync/scrub
+at `/var/lib/torrent-guard-maintenance-array/media-array.lock`. The root-owned private
+parent is verified before opening it. The USB worker inherits this lock until it
+exits, so an external guarded-script launch cannot overlap backup writes. Existing
+read-only gates/SMART/watchers do not take this writer lock. Original script limits
+remain unchanged; unrecognized/modified lock blocks refuse upgrade. Direct raw
+SnapRAID invocations outside these guarded entry points still require administrator
+coordination. Uninstall preserves this lock and its private parent with the SMART history and
+strengthened shared script, so the guarded entry points remain usable.

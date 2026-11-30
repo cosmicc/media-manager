@@ -98,7 +98,7 @@ class FilesystemRetentionTests(unittest.TestCase):
 
     def test_exponential_backoff_and_logging_do_not_repeat_every_poll(self):
         with patch.object(self.guard.validator, "readable", side_effect=stale()) as access:
-            with self.assertLogs("torrent-guard", level="WARNING") as logs:
+            with self.assertLogs("media-manager", level="WARNING") as logs:
                 for seconds in (0, 5, 10, 25, 30, 35, 85, 90, 100, 210, 450, 750):
                     self.guard.poll(now=self.now + seconds)
             self.assertEqual(access.call_count, 6)
@@ -126,7 +126,7 @@ class FilesystemRetentionTests(unittest.TestCase):
         self.torrent.update(progress=0.5, state="downloading", amount_left=100)
         self.qbit.files.return_value = [{"name": "Fake.exe"}]
         with patch.object(self.guard.validator, "check_filesystem", side_effect=stale()):
-            with self.assertLogs("torrent-guard", level="WARNING") as logs:
+            with self.assertLogs("media-manager", level="WARNING") as logs:
                 self.guard.poll(now=self.now)
         self.assert_retained()
         self.assertFalse(self.guard.store.entries())
@@ -160,7 +160,7 @@ class FilesystemRetentionTests(unittest.TestCase):
     def test_filesystem_warning_reports_later_cleanup_retry_deadline(self):
         deadline = self.now + 900
         self.guard.cleanup_retries["abc123"] = (5, deadline, "pending cleanup")
-        with self.assertLogs("torrent-guard", level="WARNING") as logs:
+        with self.assertLogs("media-manager", level="WARNING") as logs:
             self.guard._defer_filesystem("abc123", "filesystem error", self.now)
         from guard import display_time
         expected = display_time(deadline)

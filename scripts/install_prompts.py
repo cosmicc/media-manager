@@ -22,7 +22,7 @@ PROMPT_HELP = {
         "OMV sends notifications and needs outbound HTTPS; delivery failures never stop maintenance."
     ),
     "PUSHOVER_APP_TOKEN": (
-        "Sign in at https://pushover.net, create/select your Torrent Guard application under "
+        "Sign in at https://pushover.net, create/select your media-manager application under "
         "Your Applications, and copy its API Token/Key. Paste the 30-character token only. "
         "Input is hidden; use the same token on media and OMV."
     ),

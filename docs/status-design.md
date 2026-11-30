@@ -4,7 +4,7 @@ The layout reference is [status-concept.png](status-concept.png); the approved
 colors are [status-palette.svg](status-palette.svg). Both are project assets.
 The concept was created with the built-in image generation tool from this brief:
 
-> Single-page Torrent Guard operational dashboard, no navigation or separate
+> Single-page media-manager operational dashboard, no navigation or separate
 > frontend service. Dark navy background, slate surfaces, cyan accents, green
 > health, amber waiting, red errors. Uniform spacing and system typography.
 > Header and refresh control; polling strip; qBittorrent/Sonarr/Radarr/storage
@@ -41,3 +41,11 @@ pagination bar for up to 100 recent decisions. First/Backward/Forward/Last have
 keyboard focus and disabled boundary states. Warning/error display now covers
 the last 24 hours. Desktop/mobile validation includes page navigation, refresh
 preservation, clamping after shorter snapshots and empty/unavailable history.
+
+## v3.0 reference refresh
+
+The retained `status-concept.png` filename now contains a captured v3.0 dashboard
+with media-manager branding and the integrated backup panel, replacing the older
+branded concept. The screenshot uses disposable example data, including deliberate
+unavailable sections; it is a design reference, never live status or application
+defaults. The navy/cyan palette and responsive layout remain unchanged.

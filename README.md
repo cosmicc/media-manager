@@ -1,10 +1,10 @@
-# Torrent Guard
+# media-manager
 
-[![Tests](https://github.com/cosmicc/torrent-guard/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/torrent-guard/actions/workflows/test.yml)
+[![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v2.12** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v3.0** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
-Torrent Guard monitors movie and TV downloads through qBittorrent and the
+media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
 checks completed videos with ffprobe, and cleans up tracked download files
 after Arr confirms that every selected video was imported and the import
@@ -42,6 +42,14 @@ grace interval has elapsed (15 minutes by default).
   readings. See [array protection and SMART](docs/array-safety.md). See [notification setup](docs/maintenance.md#pushover-notifications).
   [One installer on each host](INSTALL.md) handles setup, upgrades, restricted
   key enrollment and OMV scheduling without changing normal SSH access.
+- Optional [weekly USB media backup](docs/media-backup.md) runs on OMV each
+  Thursday after that session's SnapRAID jobs, keeping Sonarr/Radarr stopped.
+  Movie-first capacity management, SMART/thermal protection and read-only dashboard
+  reporting reuse the maintenance system. Existing v1.3 backups migrate in place;
+  fresh setups remain disabled until registration. The disk can wake/mount for use,
+  then unmount/enter standby; daily SMART avoids waking it. The first Thursday
+  backup each month also checks file sizes/timestamps. See [USB power management](docs/media-backup-power.md). This is a single-copy mirror:
+  stale backup files are removed before copying replacements.
 - The **save** tag exempts a live torrent from every Guard removal rule,
   including completed imports and bad releases. Tag matching ignores case.
 - Incomplete downloads with positive total seeders wait for connections.
@@ -60,6 +68,8 @@ Follow the short [master installation guide](INSTALL.md): clone on the media
 Docker host and run `sudo python3 install.py media`, then clone on OMV and run
 `sudo python3 install.py omv`. Use those same commands for future upgrades.
 The scripts preserve settings, keys, journals and existing cleanup overrides.
+For existing installations, see the [v3.0 rename upgrade](docs/rename-upgrade.md):
+Docker now uses `media-manager`; saved state and helper filenames remain compatible.
 Each question explains which server/app to use, where to find the value and what to enter.
 OMV verifies a new coordinator while disabled before replacing direct job schedules.
 
@@ -123,7 +133,7 @@ and fits details to your terminal width. Press Ctrl+C to exit. See
 without host Python.
 
 ```bash
-docker compose logs -f --tail=100 torrent-guard
+docker compose logs -f --tail=100 media-manager
 docker compose ps
 ```
 

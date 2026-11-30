@@ -1,10 +1,24 @@
-# AGENTS.md — Torrent Guard
+# AGENTS.md — media-manager
 
 This is the root-level coding-agent guide for Codex and maintainers. Read alongside the current code, README.md, compose.yaml and test suite before changing behavior. The code at HEAD is authoritative if anything here is outdated.
 
+## Name and release compatibility
+
+The product, GitHub repository, Docker project/service/container/image, logger and
+HTTP identity are `media-manager`. Preserve existing storage/configuration/helper
+filenames, Python module imports and quarantine names; these are compatibility
+contracts, not branding. The old container name and generated markers may appear
+only in migration/compatibility code and tests. Read [rename upgrades](docs/rename-upgrade.md)
+before changing installer detection or deployment. Build before stopping the old
+container, disable its restart policy, verify exit before starting the replacement,
+and remove only stopped container metadata after the replacement is healthy.
+Never remove state/volumes. Refuse ambiguous dual deployments. Preserve old log
+rendering and accept only exact owned legacy cron/adapter blocks for rebranding.
+Use the [release workflow](docs/releasing.md) for explicitly authorized releases.
+
 ## Purpose and deployment
 
-Torrent Guard is a long-running Python 3.12 daemon deployed via Docker Compose on a media-management host running qBittorrent, Sonarr and Radarr. Sonarr/Radarr select torrent releases; qBittorrent downloads them. The guard discovers fake releases with dangerous file extensions, confirms finished torrents contain actual video, asks the responsible Arr instance to blocklist bad releases, and removes bad downloads with qBittorrent's deleteFiles=true. Valid completed torrents should be removed with data only after Sonarr/Radarr has demonstrably imported every video file and the import grace interval has elapsed.
+media-manager is a long-running Python 3.12 daemon deployed via Docker Compose on a media-management host running qBittorrent, Sonarr and Radarr. Sonarr/Radarr select torrent releases; qBittorrent downloads them. The guard discovers fake releases with dangerous file extensions, confirms finished torrents contain actual video, asks the responsible Arr instance to blocklist bad releases, and removes bad downloads with qBittorrent's deleteFiles=true. Valid completed torrents should be removed with data only after Sonarr/Radarr has demonstrably imported every video file and the import grace interval has elapsed.
 
 The highest priority is preventing deletion of useful, unimported media. API outages, ambiguous ownership, missing/moving files and incomplete import history must not be treated as proof of a bad torrent or a completed import. Missing metadata alone is inconclusive; v1.5 applies explicit observed timeouts only to torrents tagged movies or tv, as described below.
 
@@ -16,6 +30,45 @@ older prohibitions on discovering unknown leftovers and incomplete-root cleanup
 only within the four dedicated tv/movies folders when explicitly enabled.
 
 A bounded HTTP status server runs inside the Guard container behind an authenticated Nginx proxy; its backend is restricted by connecting IP/CIDR. HTTP reads use cached diagnostics and current bookkeeping; background capability probes may create/remove their own test file only in state and scoped cleanup aliases. The explicit archive-only bookkeeping endpoint is described below. There is no qBittorrent completion hook, Docker socket access or external database server. Standard Compose uses a read-only download mount. An explicit cleanup override can additionally mount only the completed-download directory writable. Library mounts must never be writable or targeted. The app polls qBittorrent and Arr APIs and records cleanup operations in a local SQLite journal.
+
+## Integrated USB media backup (v3.0)
+
+Read [media backup workflow](docs/media-backup.md) before changing its engine,
+health, supervision, migration, protocol, scheduling or status. `media_backup.py`
+retains the root-v1 movie-first mirror; `media_backup_health.py` owns USB SMART and
+thermal gates; `media_backup_common.py` owns shared primitives/private audit;
+`media_backup_control.py` validates config, coordinates workers and sanitizes status;
+`media_backup_migration.py` owns archived migration/cleanup/rollback.
+`media_backup_power.py` owns the OMV-only wake/mount/standby lifecycle; read
+[power workflow](docs/media-backup-power.md) before changing it. These are one
+root-owned helper bundle on both hosts; only OMV executes backup/SMART operations.
+
+New sessions snapshot the flat `media_backup` section in the existing OMV JSON.
+Thursday backup follows every planned SnapRAID job and its required observations,
+independently of Monday or catch-up scrub. Never append to old active plans or use
+current date to reinterpret an overrun. Manual/retry sessions do not consume the
+weekly slot; missed sessions are reported without late automatic execution.
+Defaults: disabled until registration, required SMART, 45/55/below-45/60 C thermal
+warning/pause/resume/abort, 3600-second continuous pause and 900-second transfer
+stall limit. Exclude intentional pauses/throttling from stall detection.
+
+A forked worker inherits the maintenance and legacy standalone locks; persist its
+boot/PID/start identity before releasing writes. Parent death cancels at checkpoints.
+Never restore while a worker could still write, including kernel-blocked I/O. A
+terminated USB-only failure can restore only after fresh production health and
+source checks; keep the USB outcome failed. Generic retry cannot reopen a running
+USB phase. Preserve accepted SMART baselines on counter increases; only explicit
+healthy acknowledgement archives/replaces them. Daily USB health is independent
+at 07:00 Eastern and cannot block production SnapRAID or overlap the active monitor.
+
+Migration is explicit, locked, archived and preview-first; disable legacy timers
+before integrated enablement, preserve every registration and existing media.
+Cleanup requires an integrated successful run; rollback leaves schedules disabled.
+No production deployment, destructive backup or migration happens automatically.
+Dashboard palette remains [navy/cyan](docs/status-palette.svg); bounded status is
+read-only and uses fixed fields, numeric observations and filename basenames.
+Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all six new
+modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or disks.
 
 ## Project structure
 
@@ -269,7 +322,7 @@ existing installation's environment or infer the final directory from its title.
 
 qBittorrent's Append .!qB extension to incomplete files should remain enabled. The qBittorrent API generally exposes original filenames; normalized_name also strips an optional trailing .!qB for metadata classification. Thus fake.exe.!qB remains detectable as executable. NEVER ffprobe an incomplete .!qB file; wait for qBittorrent to finish, rename and move it.
 
-DOWNLOADS_HOST_PATH is the host parent containing BOTH complete and incomplete. Compose mounts it read-only at /downloads within Torrent Guard. QBIT_DOWNLOAD_ROOT, QBIT_COMPLETE_DIR and QBIT_INCOMPLETE_DIR describe the paths seen by qBittorrent; GUARD_DOWNLOAD_ROOT describes the mount path inside Torrent Guard. These can differ when services use different internal path mappings.
+DOWNLOADS_HOST_PATH is the host parent containing BOTH complete and incomplete. Compose mounts it read-only at /downloads within media-manager. QBIT_DOWNLOAD_ROOT, QBIT_COMPLETE_DIR and QBIT_INCOMPLETE_DIR describe the paths seen by qBittorrent; GUARD_DOWNLOAD_ROOT describes the mount path inside media-manager. These can differ when services use different internal path mappings.
 
 Always calculate mapped paths relative to the trusted qBittorrent root. Reject unsafe path traversal, symlink escapes and directories outside the expected completed root. Distinguish save_path/content_path from download_path: download_path may still refer to the configured temporary directory after completion. Missing completed files during a move are a defer/retry condition.
 
@@ -424,8 +477,8 @@ Rebuild after code changes:
 
 Inspect logs:
 
-    docker compose logs -f torrent-guard
-    docker compose exec torrent-guard tail -n 100 /state/torrent-guard.log
+    docker compose logs -f media-manager
+    docker compose exec media-manager tail -n 100 /state/torrent-guard.log
 
 Treat docker compose config output as possibly containing secrets; sanitize before posting logs. For stuck pending records, inspect journal phases (match, arr, delete, verify) and remote state, not just repeat deletion commands.
 
@@ -556,3 +609,37 @@ or foreign quarantines. Keep active orphan incidents visible in cached journal
 details even when the original warning ages out of the 24-hour window.
 Pagination labels distinguish groups from repeated events and explain single-page
 states. Disabled page buttons must not use a waiting cursor; refresh may.
+
+### Backup/array writer exclusion
+
+The recognized guarded adapter additionally installs an exact shared-lock block
+for sync/scrub in the retained private array-history directory. The OMV USB worker inherits
+`media-array.lock` along with the coordinator and standalone locks until exit.
+Read-only gates/watchers remain independent. Preserve and test the original limits,
+exact adapter recognition, busy-lock refusal and inode/process ownership. Never
+let status-publication failure prevent otherwise safe restoration; its observations
+are best effort and do not authorize work. Failed migration can persist validated
+registration disabled to permit explicit legacy SMART incident acknowledgement.
+
+### USB power and monthly verification (v3.0)
+
+Follow [power management](docs/media-backup-power.md). Use the registered UUID,
+verified whole-disk by-id alias and explicit bridge type; exclude OS and guarded
+production data/parity backing devices before power/mount changes. New sessions
+freeze power policy and the first-week monthly verification slot. Default monthly
+verification follows the first Thursday backup and compares sizes/timestamps,
+sharing its worker, app hold and power cycle; manual runs do not consume that slot.
+Persist phase intent/results and never reinterpret an overrun using today's date.
+
+Save USB/local reports and final SMART before reaping; only the parent may finish
+normal unmount/standby after confirmed exit. Busy/unresponsive/uncertain USB state
+withholds standby, not a safe production restoration or a valid backup result.
+Recovery preserves success only with durable matching report and successful
+worker-exit evidence; interrupted power cleanup remains explicitly unverified.
+Pass inherited lock descriptors into external commands so kernel-blocked children
+cannot outlive exclusion. No force/lazy unmount, deep sleep, reset or USB removal.
+Daily full SMART queries need the same non-waking guard as power probes. Preserve
+measurements/baselines when no sample was taken; cache unsupported capabilities,
+warn once per changed monitoring incident and keep browser reads hardware-free.
+The master OMV installer may install missing disk utilities; it never probes power
+or automatically spins down during install/migration. Legacy installers stay strict.

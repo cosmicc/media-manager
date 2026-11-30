@@ -3,6 +3,72 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.0 - 11.29.2026
+
+### Added
+
+- Registered USB power management: automatic wake/mount before use, normal unmount
+  and verified standby after reaping, safe failure handling, configurable standby
+  methods/inactivity timer, manual commands and explicit compatibility testing.
+- Standby-aware daily SMART with explicit bridge type, guarded full measurements,
+  retained historical readings and cached unsupported capabilities; dashboard and
+  final notifications distinguish power state and unmount/standby outcomes.
+- Monthly size/timestamp verification after the first Thursday backup, sharing its
+  app hold and USB lifecycle with persisted once-per-month scheduling/results.
+
+- Optional Thursday OMV media backup phase after the session's successful sync,
+  optional scrub and production health checks, with persisted slots and plans.
+- Native capacity-limited USB mirror with stale cleanup, movie priority, optional
+  TV eviction, staged atomic replacement, checksum verification and local audit.
+- Required USB SMART, verified SAT overrides, persistent accepted baselines,
+  background thermal protection, daily 07:00 Eastern health and bounded progress.
+- Coordinated manual run/retry, preview/verification, cancellation, crash recovery,
+  registration, non-destructive v1.3 migration, archived legacy cleanup and rollback.
+- Read-only navy/cyan backup dashboard with coverage, transfer/capacity metrics,
+  thermal history, USB counters and verified application running states.
+
+### Changed
+
+- Rename the app, dashboard, logs, HTTP identity, Docker project/service/image and
+  GitHub repository to media-manager. The installer migrates the previous container
+  after building, preserving its state, credentials, ports and cleanup overrides.
+  Existing storage, configuration and maintenance helper filenames remain compatible.
+- Master OMV setup installs missing disk power tools and the selected alternative;
+  installation/migration never automatically unmounts or spins down the USB.
+- Manual verification uses a supervised managed lifecycle; media remains read-only
+  while reports/power observations update. Old frozen sessions retain their plans.
+
+- Add shared writer exclusion between guarded sync/scrub and USB copying,
+  retaining the private lock with array history during uninstall.
+- Extend both installed host bundles and the restricted maintenance protocol;
+  old peers refuse the backup action before any USB write. No new Guard privileges.
+- Restore original app states after a terminated USB-only failure only when fresh
+  production-array health and source identities pass; preserve the backup failure.
+- Keep manual backups independent of the weekly slot; report missed weekly sessions
+  without automatic catch-up. Existing active session plans remain unchanged.
+- Add operator documentation, installation-specific migration examples and isolated
+  regression tests. Existing backups and all journals/registrations are preserved.
+
+### Fixed
+
+- Preserve confirmed backup success across interruption during power cleanup;
+  recovery reports the unfinished power lifecycle for explicit review.
+- Retain backup/array locks in external command children; a kernel-blocked command
+  cannot silently outlive exclusion after a coordinator failure.
+- Guard the full daily SMART query against a disk entering standby after its first
+  probe; no absent measurement can erase history or advance an accepted baseline.
+
+- Handle absent optional legacy systemd units without treating unavailable status
+  as inactivity; archive and retire inactive transient initial-run units safely.
+- Replace silent SMART skipping with required-field validation and explicit missing
+  measurements; distinguish historical smartctl flags and Seagate packed counters.
+- Keep increased-counter incidents latched across restarts until an explicit healthy
+  baseline acknowledgement, preserving the previous baseline for review.
+- Prevent restoration shortcuts, repeated cron ticks, midnight overruns, lost replies
+  and interrupted workers from skipping/repeating the backup or abandoning writers.
+- Bound cooling pauses to 60 minutes and transfer stalls to 15 minutes by default,
+  excluding intentional thermal pauses and bandwidth throttling from stall detection.
+
 ## 2.12 - 11.26.2026
 
 ### Added

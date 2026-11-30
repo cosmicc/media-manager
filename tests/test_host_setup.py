@@ -43,15 +43,83 @@ class ApplicationSetupTests(unittest.TestCase):
                           'Mounts': [{'Type': 'bind', 'Source': str(self.state), 'Destination': '/state'}],
                           'HostConfig': {'PortBindings': {'8080/tcp': [{'HostIp': '192.0.2.2', 'HostPort': '8089'}]}}}
         self.present = True
+        self.names = 'media-manager\n'
 
     def command(self, args, **kwargs):
         if args[:3] == ['docker', 'container', 'ls']:
-            return 'torrent-guard\n' if self.present else ''
+            return self.names if self.present else ''
         if args[:3] == ['docker', 'container', 'inspect']:
             return json.dumps([self.container])
         if 'config' in args:
-            return json.dumps({'services': {'torrent-guard': {'environment': self.values}}})
+            return json.dumps({'services': {'media-manager': {'environment': self.values}}})
+        if args[:3] == ['docker', 'container', 'stop']:
+            self.container['State'] = {'Running': False}
         return ''
+
+    def legacy_container(self):
+        """Model a pre-rename deployment with a stable Docker identity."""
+        self.names = 'torrent-guard\n'
+        self.container.update(Id='a' * 64, State={'Running': True})
+
+    def test_rename_builds_before_stopping_and_removes_only_old_container(self):
+        self.legacy_container()
+        self.saved_env(COMPOSE_FILE='compose.yaml:compose.cleanup.yaml:compose.orphans.yaml')
+        sentinel = self.state / 'torrent-guard.sqlite3'
+        sentinel.write_bytes(b'existing journal')
+        self.app.deploy()
+        commands = [call.args[0] for call in self.run.call_args_list]
+        build = next(i for i,c in enumerate(commands) if 'build' in c)
+        update = next(i for i,c in enumerate(commands) if '--restart=no' in c)
+        stop = next(i for i,c in enumerate(commands) if c[:3] == ['docker', 'container', 'stop'])
+        up = next(i for i,c in enumerate(commands) if 'up' in c)
+        remove = commands.index(['docker', 'container', 'rm', 'a' * 64])
+        self.assertLess(build, update)
+        self.assertLess(update, stop)
+        self.assertLess(stop, up)
+        self.assertLess(up, remove)
+        self.assertEqual(sentinel.read_bytes(), b'existing journal')
+        self.assertFalse(any('-v' in c or 'down' in c for c in commands))
+
+    def test_rename_failed_build_leaves_old_container_running(self):
+        self.legacy_container()
+        self.saved_env()
+        def command(args, **kwargs):
+            if 'build' in args:
+                raise InstallError('fixture build failure')
+            return self.command(args, **kwargs)
+        self.run.side_effect = command
+        with self.assertRaises(InstallError):
+            self.app.deploy()
+        self.assertTrue(self.container['State']['Running'])
+        self.assertFalse(any('stop' in call.args[0] for call in self.run.call_args_list))
+
+    def test_rename_failed_replacement_retains_stopped_old_container(self):
+        self.legacy_container()
+        self.saved_env()
+        def command(args, **kwargs):
+            if 'up' in args:
+                raise InstallError('fixture health failure')
+            return self.command(args, **kwargs)
+        self.run.side_effect = command
+        with self.assertRaises(InstallError):
+            self.app.deploy()
+        self.assertFalse(self.container['State']['Running'])
+        self.assertFalse(any('rm' in call.args[0] for call in self.run.call_args_list))
+
+    def test_rename_refuses_two_running_app_names(self):
+        self.legacy_container()
+        self.names += 'media-manager\n'
+        with self.assertRaisesRegex(InstallError, 'Both app container names'):
+            self.app.deploy()
+        self.assertFalse(any('build' in call.args[0] for call in self.run.call_args_list))
+
+    def test_rename_retries_with_stopped_legacy_and_same_state(self):
+        self.legacy_container()
+        self.container['State']['Running'] = False
+        self.names += 'media-manager\n'
+        self.saved_env()
+        self.app.deploy()
+        self.assertIn(['docker', 'container', 'rm', 'a' * 64], [call.args[0] for call in self.run.call_args_list])
 
     def saved_env(self, **extra):
         values = {**self.values, **extra}
@@ -72,7 +140,7 @@ class ApplicationSetupTests(unittest.TestCase):
         up = next(i for i,c in enumerate(commands) if 'up' in c)
         self.assertLess(build, up)
         self.assertIn('--wait', commands[up])
-        self.assertEqual(commands[up][-1], 'torrent-guard')
+        self.assertEqual(commands[up][-1], 'media-manager')
         for name in ('compose.cleanup.yaml', 'compose.orphans.yaml'):
             self.assertIn(str(self.root / name), commands[up])
         self.assertFalse(any('down' in c for c in commands))
@@ -329,6 +397,9 @@ class BootstrapTests(fixtures.InstallerFixture):
 
     def setUp(self):
         super().setUp()
+        context = patch('scripts.host_setup.install_power_dependencies')
+        context.start()
+        self.addCleanup(context.stop)
         self.installer = UpgradeInstaller(self.paths, self.ask, self.output)
         shared = self.paths.path('/usr/local/sbin/snapraid-guarded')
         shared.parent.mkdir(parents=True, exist_ok=True)
@@ -338,6 +409,20 @@ class BootstrapTests(fixtures.InstallerFixture):
         def run(command, **kwargs):
             return self.real_run(command, **kwargs) if command[0] == 'bash' else self.command(command, **kwargs)
         self.installer.run = run
+
+    def test_owned_schedule_rebrands_only_exact_legacy_header(self):
+        path = self.paths.path(WATCH_CRON)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(WATCH_SCHEDULE.replace('media-manager', 'Torrent Guard'))
+        path.chmod(0o644)
+        self.installer.schedule(WATCH_CRON, WATCH_SCHEDULE)
+        self.assertEqual(path.read_text(), WATCH_SCHEDULE)
+        before = path.stat().st_mtime_ns
+        self.installer.schedule(WATCH_CRON, WATCH_SCHEDULE)
+        self.assertEqual(path.stat().st_mtime_ns, before)
+        path.write_text(WATCH_SCHEDULE.replace('* * * * *', '*/5 * * * *'))
+        with self.assertRaises(InstallError):
+            self.installer.schedule(WATCH_CRON, WATCH_SCHEDULE)
 
     def prepare(self):
         self.ask.side_effect = ['docker.test', '', fixtures.fingerprint(fixtures.sample_key(7)), 'admin', '']
