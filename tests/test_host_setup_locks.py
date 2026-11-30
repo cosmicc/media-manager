@@ -1,0 +1,260 @@
+"""Exercise setup exclusion with real flock descriptors on disposable hosts."""
+from contextlib import contextmanager
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import media_backup_control as backup
+from media_backup_common import ACTIVE_LOCK_FDS, BackupError
+from scripts import host_setup
+from scripts.maintenance_install import InstallError
+from scripts.maintenance_uninstall import Uninstaller
+from test_maintenance_install import InstallerFixture
+
+
+class SetupLockTests(InstallerFixture):
+    """Redirect host paths and commands; never mock flock or descriptor closing."""
+
+    def setUp(self):
+        super().setUp()
+        self.host_os = SimpleNamespace(**vars(os))
+        self.host_os.geteuid = lambda: 0
+        self.checks = Uninstaller(self.paths, output=Mock())
+        self.checks.processes = Mock(return_value=[])
+        self.backup_path = self.paths.path('/run/lock/omv-media-backup.lock')
+        self.backup_path.parent.mkdir(parents=True)
+        self.private = self.paths.path('/var/lib/torrent-guard-maintenance')
+        self.journal = self.private / 'lock'
+        self.watch = self.paths.path('/var/lib/torrent-guard-array-watch/lock')
+        self.array = self.paths.path('/var/lib/torrent-guard-maintenance-array/media-array.lock')
+        for path in (self.watch, self.array):
+            path.parent.mkdir(parents=True, mode=0o700)
+            path.touch(mode=0o600)
+        self.setup = self.paths.path('/run/lock/torrent-guard-setup-omv.lock')
+        for name, value in (
+            ('scripts.host_setup.Path', self.paths.path),
+            ('scripts.host_setup.Uninstaller', Mock(return_value=self.checks)),
+            ('scripts.host_setup.Installer', Mock(return_value=self.installer)),
+            ('media_backup_control.LOCK', self.backup_path),
+        ):
+            context = patch(name, value)
+            context.start()
+            self.addCleanup(context.stop)
+
+    def assert_locked(self, path):
+        """An independently opened descriptor must conflict, even in this process."""
+        with path.open('rb') as other:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def assert_released(self):
+        for path in (self.setup, self.journal, self.watch, self.backup_path, self.array):
+            if path.exists():
+                with path.open('rb') as other:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertFalse(ACTIVE_LOCK_FDS)
+
+    def assert_install_locked(self):
+        for path in (self.setup, self.journal, self.watch, self.backup_path, self.array):
+            self.assert_locked(path)
+        self.assertEqual(len(ACTIVE_LOCK_FDS), 1)
+
+    @contextmanager
+    def external_lock(self, path):
+        """A separate process models standalone backup, SMART or array writers."""
+        program = (
+            'import fcntl,sys; f=open(sys.argv[1], "a+"); '
+            'fcntl.flock(f, fcntl.LOCK_EX|fcntl.LOCK_NB); '
+            'print("ready", flush=True); sys.stdin.read()'
+        )
+        process = subprocess.Popen([sys.executable, '-c', program, str(path)],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), 'ready')
+            yield
+        finally:
+            process.communicate('', timeout=10)
+            self.assertEqual(process.returncode, 0)
+
+    def test_fresh_omv_creates_backup_lock_once_and_holds_all_locks(self):
+        self.assertFalse(self.backup_path.exists())
+        with host_setup.idle_setup('omv'):
+            self.assert_install_locked()
+            self.assertEqual(self.backup_path.stat().st_mode & 0o777, 0o600)
+        self.assert_released()
+
+    def test_lock_order_acquires_backup_exactly_once_before_array(self):
+        acquired = []
+        real_flock = fcntl.flock
+
+        def observe(stream, operation):
+            acquired.append(Path(os.readlink(f'/proc/self/fd/{stream.fileno()}')))
+            return real_flock(stream, operation)
+
+        with patch.object(fcntl, 'flock', side_effect=observe):
+            with host_setup.idle_setup('omv'):
+                pass
+        self.assertEqual(acquired, [self.setup, self.journal, self.watch,
+                                    self.backup_path, self.array])
+        self.assert_released()
+
+    def test_actual_independent_health_context_excludes_installer(self):
+        config = backup.configuration({})
+        config.update(enabled=True, daily_health_enabled=True)
+        monitor = Mock()
+
+        def sample():
+            self.assert_locked(self.backup_path)
+            with self.assertRaisesRegex(BackupError, str(self.backup_path)):
+                with host_setup.idle_setup('omv'):
+                    self.fail('Active independent SMART must prevent setup')
+            raise RuntimeError('finish simulated SMART query')
+
+        monitor.sample.side_effect = sample
+        with (
+            patch.object(backup, 'STATE', self.root),
+            patch('maintenance.private_directory'),
+            patch('media_backup_common.notification_context'),
+            patch('media_backup_power.policy',
+                  return_value={'enabled': False, 'manual_smart_allow_wake': False}),
+            patch.object(backup.health, 'HealthMonitor', return_value=monitor),
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'finish simulated SMART'):
+                backup.independent_health(config)
+        monitor.sample.assert_called_once()
+        self.assert_released()
+
+    def test_existing_unlocked_file_and_repeated_upgrades_preserve_inode_and_state(self):
+        self.backup_path.write_bytes(b'legacy lock contents')
+        identity = self.backup_path.stat().st_ino
+        self.private.mkdir(parents=True, mode=0o700)
+        state = self.private / 'state.json'
+        contents = json.dumps({'schema': 1, 'active': False, 'retained': 'session'})
+        state.write_text(contents)
+        for _ in range(3):
+            with host_setup.idle_setup('omv'):
+                self.assert_install_locked()
+            self.assert_released()
+            self.assertEqual(self.backup_path.stat().st_ino, identity)
+            self.assertEqual(self.backup_path.read_bytes(), b'legacy lock contents')
+            self.assertEqual(state.read_text(), contents)
+
+    def test_external_backup_and_smart_lock_refuse_install_and_release_earlier_locks(self):
+        # Both legacy backup and independent SMART use this same flock contract.
+        for activity in ('standalone backup', 'independent SMART'):
+            with self.subTest(activity=activity):
+                with self.external_lock(self.backup_path):
+                    with self.assertRaisesRegex(BackupError, str(self.backup_path)):
+                        with host_setup.idle_setup('omv'):
+                            self.fail('An external writer must prevent installation')
+                    self.assert_locked(self.backup_path)
+                    for path in (self.setup, self.journal, self.watch):
+                        with path.open('rb') as stream:
+                            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assert_released()
+
+    def test_busy_journal_watchdog_and_snapraid_array_locks(self):
+        self.private.mkdir(parents=True, mode=0o700)
+        self.journal.touch(mode=0o600)
+        for path in (self.journal, self.watch, self.array):
+            with self.subTest(path=path), self.external_lock(path):
+                with self.assertRaisesRegex(InstallError, str(path)):
+                    with host_setup.idle_setup('omv'):
+                        self.fail('Busy runtime lock must prevent installation')
+            self.assert_released()
+
+    def test_running_snapraid_or_smart_process_prevents_installation(self):
+        for activity in ('snapraid', 'smartctl'):
+            with self.subTest(activity=activity):
+                self.checks.processes.return_value = [activity]
+                with self.assertRaisesRegex(InstallError, 'Maintenance/SnapRAID'):
+                    with host_setup.idle_setup('omv'):
+                        self.fail('Active operations must prevent installation')
+        self.assertFalse(self.setup.exists())
+
+    def test_simultaneous_installer_refuses_without_releasing_first(self):
+        with self.external_lock(self.setup):
+            with self.assertRaisesRegex(InstallError, str(self.setup)):
+                with host_setup.idle_setup('omv'):
+                    self.fail('Concurrent installer must be refused')
+            self.assert_locked(self.setup)
+        self.assert_released()
+
+    def test_installation_exception_releases_every_lock(self):
+        with self.assertRaisesRegex(RuntimeError, 'installation failed'):
+            with host_setup.idle_setup('omv'):
+                self.assert_install_locked()
+                raise RuntimeError('installation failed')
+        self.assert_released()
+        with host_setup.idle_setup('omv'):
+            self.assert_install_locked()
+
+    def test_media_host_does_not_create_backup_lock_but_respects_existing_one(self):
+        with host_setup.idle_setup('media'):
+            self.assertFalse(self.backup_path.exists())
+            self.assert_locked(self.paths.path('/var/lib/torrent-guard-maintenance-agent/lock'))
+        with self.external_lock(self.backup_path):
+            with self.assertRaisesRegex(InstallError, str(self.backup_path)):
+                with host_setup.idle_setup('media'):
+                    self.fail('Existing media-host backup exclusion must remain')
+
+    def test_uninstaller_keeps_existing_only_policy_and_backup_exclusion(self):
+        with self.checks.locks([]):
+            self.assertFalse(self.backup_path.exists())
+        self.backup_path.touch()
+        inode = self.backup_path.stat().st_ino
+        with self.checks.locks([]):
+            self.assert_locked(self.backup_path)
+            self.assertFalse(ACTIVE_LOCK_FDS)
+        with self.external_lock(self.backup_path):
+            with self.assertRaisesRegex(InstallError, str(self.backup_path)):
+                with self.checks.locks([]):
+                    self.fail('Uninstall must refuse busy backup lock')
+        self.assertEqual(self.backup_path.stat().st_ino, inode)
+        self.assert_released()
+
+    def test_entry_point_reports_backup_error_without_traceback(self):
+        with (
+            self.external_lock(self.backup_path),
+            patch.object(sys, 'argv', ['install.py', 'omv', '--no-update']),
+            patch.object(host_setup, 'os', self.host_os),
+            patch('sys.stderr', new_callable=io.StringIO) as error,
+        ):
+            self.assertEqual(host_setup.main(), 1)
+        self.assertIn('Setup stopped:', error.getvalue())
+        self.assertIn('backup lock is busy', error.getvalue())
+        self.assertIn(str(self.backup_path), error.getvalue())
+        self.assertNotIn('Traceback', error.getvalue())
+        self.assert_released()
+
+    def test_checkout_update_releases_locks_before_reexecution_then_reacquires(self):
+        def update(root):
+            self.assert_install_locked()
+            return True
+
+        def reexecute(executable, arguments):
+            self.assert_released()
+            self.assertEqual(arguments[-2:], ['omv', '--no-update'])
+            with patch.object(sys, 'argv', arguments[1:]):
+                self.assertEqual(host_setup.main(), 0)
+
+        with (
+            patch.object(sys, 'argv', ['install.py', 'omv']),
+            patch.object(host_setup, 'os', self.host_os),
+            patch.object(host_setup, 'update_checkout', side_effect=update) as checkout,
+            patch.object(host_setup.os, 'execv', side_effect=reexecute) as execute,
+            patch.object(host_setup, 'install_omv',
+                         side_effect=lambda installer: self.assert_install_locked()) as install,
+        ):
+            self.assertEqual(host_setup.main(), 0)
+        checkout.assert_called_once()
+        execute.assert_called_once()
+        install.assert_called_once()
+        self.assert_released()

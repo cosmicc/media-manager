@@ -294,8 +294,13 @@ class Uninstaller:
         return marker, journals
 
     @contextmanager
-    def locks(self, journals: list[Path]):
-        """Hold existing journal locks throughout final checks and deletion."""
+    def locks(self, journals: list[Path], *, backup_lock_factory: Callable | None = None):
+        """Hold locks in journal, watcher, backup, array order until context exit.
+
+        Setup supplies the standalone-compatible backup context to create its
+        lock even on a fresh host. Removal keeps its existing-files-only policy.
+        The factory replaces the ordinary backup acquisition, never nests it.
+        """
         with ExitStack() as stack:
             watch = self.paths.path(str(WATCH_DIRECTORY)) / 'state.json'
             from media_backup_common import LOCK as BACKUP_LOCK
@@ -303,17 +308,20 @@ class Uninstaller:
             locks.append(self.paths.path(str(BACKUP_LOCK)))
             locks.append(self.paths.path("/var/lib/torrent-guard-maintenance-array/media-array.lock"))
             for lock in locks:
+                if lock == self.paths.path(str(BACKUP_LOCK)) and backup_lock_factory is not None:
+                    stack.enter_context(backup_lock_factory())
+                    continue
                 if self.details(lock) is None:
                     continue
                 with self.parent(lock) as descriptor:
                     fd = os.open(lock.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
                 stream = stack.enter_context(os.fdopen(fd, "rb"))
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise InstallError("Unexpected journal lock type; removal withheld")
+                    raise InstallError("Unexpected journal lock type; operation withheld: " + str(lock))
                 try:
                     fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
-                    raise InstallError("Maintenance journal is busy; removal withheld") from exc
+                    raise InstallError("Maintenance journal is busy; operation withheld: " + str(lock)) from exc
             yield
 
     def remove(self, role: str, marker: Path | None, journals: list[Path]) -> None:

@@ -253,6 +253,16 @@ settings are unchanged. Repeating setup reuses a verified disabled coordinator.
 The new-object behavior follows the [OMV database API](https://github.com/openmediavault/openmediavault/blob/7.x/deb/openmediavault/usr/lib/python3/dist-packages/openmediavault/config/database.py).
 
 Both hosts refuse upgrades during observed maintenance or busy journal locks.
+OMV setup holds the setup lock, maintenance journal, existing watcher lock,
+standalone-compatible backup lock, and existing array writer lock, in that order.
+The backup lock at `/run/lock/omv-media-backup.lock` is created if absent and
+acquired exactly once; it also excludes independent USB SMART checks and legacy
+standalone backups. Locks remain held through installation/upgrade and close on
+failure. Busy errors identify the lock path where available; wait for the active
+operation to finish and rerun. Never delete or replace a lock file to bypass it.
+After an automatic checkout update, setup releases its locks before re-executing;
+the new process repeats inactivity checks and acquires the locks again. Media-host
+setup and uninstall retain their existing-lock-only behavior.
 The helper bundle is installed outside Guard; rebuilding the container alone does not
 upgrade it. Run both host commands. Required packages, custom Compose layouts,
 permissions and recovery details are in the
