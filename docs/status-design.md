@@ -41,3 +41,11 @@ pagination bar for up to 100 recent decisions. First/Backward/Forward/Last have
 keyboard focus and disabled boundary states. Warning/error display now covers
 the last 24 hours. Desktop/mobile validation includes page navigation, refresh
 preservation, clamping after shorter snapshots and empty/unavailable history.
+
+## v3.0 reference refresh
+
+The retained `status-concept.png` filename now contains a captured v3.0 dashboard
+with media-manager branding and the integrated backup panel, replacing the older
+branded concept. The screenshot uses disposable example data, including deliberate
+unavailable sections; it is a design reference, never live status or application
+defaults. The navy/cyan palette and responsive layout remain unchanged.
