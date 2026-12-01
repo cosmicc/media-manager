@@ -14,8 +14,8 @@ setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#web-status-page).
 
 - Keep Guard polling and its SQLite logging handler on the main thread. HTTP
   reads combine cached diagnostics, current read-only bookkeeping and heartbeat.
-  The sole POST route may insert a bounded archive request through its own SQLite
-  connection. HTTP threads never edit active work, poll APIs, delete files, log
+  The archive POST route may insert a bounded archive request through its own SQLite
+  connection. A separate viewer heartbeat may write only a short-lived demand hint. HTTP threads never edit active work, poll APIs, delete files, log
   through the main SQLite handler or run probes. See [retirement](record-retirement.md).
 - `StatusCache` runs diagnostics in a subprocess with a 120-second limit and
   waits sixty seconds after completion. Each drive probe has a ten-second limit.
@@ -58,6 +58,8 @@ setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#web-status-page).
   (or Origin/Host when unset), per-process action token,
   JSON content type, 1-KiB body limit and record revision. No CORS grants,
   destructive actions, arbitrary files, URL credentials or third-party assets.
+  POST `/api/usb-viewing` uses the same source/origin/token/body gates and only
+  records visible-tab demand; it cannot trigger a synchronous hardware request.
 - Nginx owns authentication/TLS for the entire hostname. The app checks actual
   connecting IPs/CIDRs, never proxy-provided identity or X-Forwarded-For. Defaults
   publish host loopback and allow only loopback; remote proxies require explicit
@@ -375,14 +377,58 @@ and HTTP reads remain cached and cannot open a manifest or query hardware.
 
 ## USB telemetry and preview (4.0)
 
-OMV publishes USB power and mount state once per minute independently of long
+While at least one dashboard tab is visible, OMV publishes USB power and mount
+state once per minute independently of long
 maintenance jobs. The browser refresh reads host-published telemetry only; it
-never queries disks. The tiles show the observation time, with stale values
+never queries disks. The summary below the tiles shows observation times, with stale values
 marked last-known/unverified after 150 seconds. SMART remains the last scheduled
 measurement and may legitimately be unknown before a recorded check. All USB
-and SnapRAID tiles have equal square dimensions at each responsive size.
+and SnapRAID tiles have equal compact two-row dimensions at each responsive size.
+Keep labels and status inside the tiles; show USB timestamps below them so no
+extra height is reserved under drive status text. Long labels use ellipsis and
+retain their full text in a title attribute.
 
 A separate example report disclosure opens when no real report is available.
 Every example is labeled; samples never overwrite partial legacy results, device
 observations, configuration or history. Missing telemetry is not evidence that
 backup is disabled.
+
+## Visible-tab USB monitoring
+
+Each visible tab renews its own lease every 20 seconds; hiding/closing it releases
+only that tab. Abrupt disconnects expire after 45 seconds. Tabs do not create
+additional USB queries: OMV shares one calendar-minute attempt across all viewers.
+The existing cron still makes a lightweight restricted SSH viewer check while
+idle, but it does not read backup reports, query the drive or publish updates
+without an active lease. A new viewer waits for the next scheduled minute.
+
+HTTP responses never wait for OMV. Root telemetry reads and the viewer heartbeat
+cannot alter maintenance holds. Recent device observations survive unrelated
+maintenance snapshot refreshes; newer actual lifecycle observations replace them.
+The compact tiles and below-tile timestamps remain unchanged.
+
+## Polling-card free space
+
+The polling card immediately after uptime displays the media array's available space from
+the original `Downloads mapping / free space` observation. The operator confirms
+this filesystem is the same as the media array. Never sum cleanup aliases or
+substitute state/USB capacity. Use decimal units (for example, `Media Array: 3.2 TB Free`),
+retain genuine zero, mark cached stale values and show unavailable when the check
+is missing/failed or the metric is invalid. Rendering never triggers a probe.
+
+During app restoration, the maintenance marker stays active throughout the
+60-second Sonarr/Radarr startup grace. Show that existing detail and keep processing
+suspended in the UI; do not infer that Media Manager resumed merely because app
+containers are running. Arr diagnostics remain suppressed until the marker clears.
+
+## USB space needed to complete backup
+
+After capacity omissions, the Storage maintenance & media backup card shows an
+estimate of additional USB capacity, the number of files still needing backup
+and their remaining logical data size. The estimate includes the configured
+reserve, allocation rounding, copy headroom and staging scratch. It follows the
+actual movie-first order and includes unattempted TV files. It is independent of
+any missing progress percentage/ETA. Saved results remain available after standby
+and during later verification; old reports without these measurements omit them.
+The UI labels it as an estimate from the last backup inventory, not a live source
+scan or guarantee of filesystem allocation/reclaim.

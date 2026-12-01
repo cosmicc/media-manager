@@ -119,3 +119,8 @@ Version 4.0 adds an independent OMV USB-status cron job. Upgrade the media host
 first, then OMV with `sudo ./install.sh`, outside active maintenance. Existing
 registration and backup history are preserved; do not delete state to refresh
 the dashboard. Allow a minute for the first non-waking observation.
+
+Visible-tab USB polling requires the updated app and both helpers. Upgrade media
+first and then OMV outside active maintenance. The existing USB cron checks for a
+viewer lease; no extra configuration, SSH keys or privileges are needed. Old
+helpers fail closed until both sides are updated.

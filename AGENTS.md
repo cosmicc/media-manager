@@ -125,7 +125,13 @@ cards are removed from the browser; backend archival compatibility remains.
   bundled engine, exact legacy migration and continuously locked gate reuse.
   Preserve recorded plans, thresholds and pending observations across restarts,
   day overruns and upgrades; old active sessions keep their original plans.
-  Never restore between planned jobs or on failure.
+  Never restore between planned jobs or on failure. After restoring original
+  Sonarr/Radarr states, retain the active Guard marker for a full 60-second
+  startup grace before acknowledging finish. Persist a boot-bound monotonic
+  deadline and Docker start identities; retry remaining time on the same boot,
+  reset after a new start/reboot, and keep the hold on uncertainty. A saved
+  restoration intent resumes directly without re-stopping apps or rerunning jobs;
+  it cannot bypass unfinished jobs. See the startup-grace section of the guide.
   Update host-installed helpers on both hosts outside active maintenance; the
   every-minute OMV cron job does not need a separate weekly schedule.
   Pushover is optional and sent only by OMV; read the notification section in
@@ -799,10 +805,10 @@ all root checks and desktop/mobile schedule rendering checks.
 
 ## Independent USB telemetry (v4.0)
 
-`media-maintenance backup-observe` runs every minute from the dedicated
+`media-maintenance backup-observe` checks viewer demand every minute from the dedicated
 `/etc/cron.d/media-manager-usb-status`, with a private independent lock under
-`/var/lib/media-manager-usb-status`. It reads current idle configuration or the
-active frozen configuration and publishes bounded `backup_observation` telemetry
+`/var/lib/media-manager-usb-status`. Only with a valid visible-tab lease does it read current idle configuration or the
+active frozen configuration and publish bounded `backup_observation` telemetry
 through restricted SSH. The nonce acknowledges delivery only; no session, Docker
 inspection, job authorization or maintenance state change is permitted. The media
 agent writes `media-backup-status.json` beside its safety marker. Dashboard reads
@@ -810,6 +816,54 @@ merge the newest telemetry without changing the marker's active flag, including
 when that marker is missing or malformed. Setup/removal acquire the observer lock.
 `live_observation` reads kernel mounts and the explicit non-waking SMART power
 query only; it never writes the worker power journal or uses fallback commands.
-The UI labels observations older than 150 seconds as last-known/unverified. All
-USB and array tiles share square dimensions; example reports are separate labeled
+The UI labels observations older than 150 seconds as last-known/unverified.
+Keep drive labels and status on two compact rows; USB timestamps belong below
+the tiles, and long drive labels retain their full text in a title attribute. All
+USB and array tiles share compact two-row dimensions; example reports are separate labeled
 disclosures, never backend state. Keep the approved navy/cyan palette.
+
+Visible dashboard tabs POST `/api/usb-viewing` with the existing source-IP, exact
+Origin and CSRF-token checks. The handler only writes an aggregate 45-second
+lease; it never calls SSH, hardware probes or maintenance controls. Keep at most
+64 opaque per-tab IDs in memory, renew every 20 seconds, release on hide/pagehide,
+and expire missing heartbeats automatically. The restricted root `backup_interest`
+verb only reads the bounded nofollow aggregate hint; invalid/missing/expired data
+means no query. OMV records one attempt per calendar minute under its existing
+observer lock. Preserve that root-only last-attempt.json across upgrades.
+General maintenance publication timestamps must not supersede a newer actual USB
+observation. Prefer power data by its own observed_at/updated_at, independently
+of the surrounding report's publication time. Later lifecycle observations win.
+Power probes use `-j=o` to retain exact native power-only evidence for smartctl
+7.3, which predates power_mode JSON. Require matching exit codes, reject conflicting
+evidence and never add full SMART/autodetection/wake fallbacks. Version the private
+probe-format cache so old false unsupported results are rechecked safely.
+Run `tests/test_usb_viewing.py`, observation, power, status, installed-helper and
+installer tests, plus the full suite and foreground/background browser checks.
+
+The polling-card free-space indicator after uptime uses only the original cached
+`Downloads mapping / free space` observation (the operator confirms this is the
+media array filesystem), with decimal TB/GB units and the format `Media Array: 3.2 TB Free`. Never sum duplicate cleanup
+aliases or fall back to state/USB storage. Preserve zero, unavailable and stale
+states; header refreshes must not launch storage queries.
+
+Startup grace regressions are in `tests/test_startup_grace.py`: use virtual time
+with real journals and Guard polling. Older maintenance fixture suites stub only
+`Coordinator.wait_for_startup` so their script-duration clocks stay independent;
+they must not sleep a real minute. Cover local/restricted-agent retries, lost finish
+acknowledgements, original stopped states, changed/missing start identities and
+reboots. The container never receives Docker or SSH access for this grace period.
+
+## USB capacity shortfall estimates (v4.1)
+
+`media_backup.remaining_capacity` replays the existing shared `copy_order` over
+both cached source/destination inventories after capacity omissions. Include
+unattempted TV work, allocation rounding, per-copy headroom, staging scratch and
+the desired reserve; credit only existing same-path reclaimable blocks, never
+future cleanup/eviction. This is numeric reporting only and never authorizes a
+copy/delete or changes `fits`/capacity policy. `Progress.publish` saves the bounded
+`capacity_shortfall` object on OMV; terminal reports/summaries and restricted
+status retain its numeric remaining-files/data/additional/reserve/scratch fields.
+No filenames or inventory paths cross this channel, and HTTP/status reads never
+query USB or recompute inventories. Legacy reports omit the estimate until a new
+backup observes capacity omissions. Run tests/test_backup_capacity.py, backup
+engine/control/power/protocol tests and the full release checks.

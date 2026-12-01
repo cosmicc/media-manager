@@ -82,7 +82,7 @@ class PowerTests(unittest.TestCase):
         self.commands.append((args, kwargs))
         operation = (
             "probe"
-            if args[:3] == ("smartctl", "-j", "-n")
+            if args[:3] == ("smartctl", "-j=o", "-n")
             else args[0] if args[0] != "smartctl" else args[2]
         )
         if operation in self.replies:
@@ -135,7 +135,7 @@ class PowerTests(unittest.TestCase):
         events = []
         original = self.command
         def command(*args, **kwargs):
-            events.append("query" if args[:3] == ("smartctl", "-j", "-n") else "request")
+            events.append("query" if args[:3] == ("smartctl", "-j=o", "-n") else "request")
             return original(*args, **kwargs)
         self.sleep.side_effect = lambda seconds: events.append(("wait", seconds))
         with patch.object(power, "cmd", side_effect=command):
@@ -432,7 +432,7 @@ class PowerTests(unittest.TestCase):
             args,
             (
                 "smartctl",
-                "-j",
+                "-j=o",
                 "-n",
                 "standby,3,5",
                 "-d",

@@ -37,6 +37,27 @@ function fullTimestamp(date) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${zone}${parts.timeZoneName.replace("GMT", "").replace(":", "")}`;
 }
 let current = null;
+// Each tab renews its own lease; hiding/closing it cannot stop another viewer.
+const usbViewerId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+let usbViewerLastRenewed = 0;
+let usbViewerRequest = Promise.resolve();
+
+function updateUsbViewing(visible = !document.hidden) {
+  if (!current?.usb_monitor?.viewer_required || !current?.csrf_token) return Promise.resolve();
+  // Keep hide/show messages ordered, including fast tab switches during a slow
+  // response. The handler only writes demand; it never waits for OMV or probes.
+  usbViewerRequest = usbViewerRequest.catch(() => {}).then(async () => {
+    const response = await fetch('api/usb-viewing', {
+      method: 'POST', cache: 'no-store', keepalive: true,
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': current.csrf_token},
+      body: JSON.stringify({viewer: usbViewerId, visible}),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error('USB viewer heartbeat unavailable');
+    if (visible) usbViewerLastRenewed = Date.now();
+  });
+  return usbViewerRequest.catch(() => { usbViewerLastRenewed = 0; });
+}
 let hours = "12";
 let busy = false;
 let lastFetch = 0;
@@ -65,6 +86,26 @@ function size(bytes) {
   return bytes >= 2 ** 40
     ? `${(bytes / 2 ** 40).toFixed(1)} TiB`
     : `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+}
+
+function renderArrayFreeSpace(data) {
+  // The operator's media array shares the downloads filesystem. Select its
+  // original cached observation, never sum cleanup aliases or include state/USB.
+  const drive = data.drives?.find(item => item.name === "Downloads mapping / free space");
+  const label = $("array-free-space");
+  if (drive?.ok !== true || !Number.isFinite(drive.free_bytes) || drive.free_bytes < 0) {
+    label.textContent = "Media Array: Unavailable";
+    label.className = "";
+    label.title = "Waiting for a successful downloads filesystem space check.";
+    return;
+  }
+  const bytes = drive.free_bytes;
+  const [unit, scale] = [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3], ["B", 1]]
+    .find(([, minimum]) => bytes >= minimum) || ["B", 1];
+  const stale = data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180;
+  label.textContent = `Media Array: ${unit === "B" ? bytes : (bytes / scale).toFixed(1)} ${unit} Free${stale ? " · stale" : ""}`;
+  label.className = stale ? "warn" : "";
+  label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (decimal units).`;
 }
 function stateText(text, state) {
   const span = node("span", undefined, state);
@@ -141,7 +182,8 @@ function renderSnapraid(maintenance, now) {
   for (const drive of smart.drives || []) {
     const status = ["good", "warning", "bad"].includes(drive.status) ? drive.status : "unknown";
     const tile = node("article", undefined, "snapraid-drive " + status);
-    tile.append(node("strong", drive.name), node("span", status[0].toUpperCase() + status.slice(1)));
+    const label = node("strong", drive.name); label.title = drive.name;
+    tile.append(label, node("span", status[0].toUpperCase() + status.slice(1)));
     drives.append(tile);
   }
   if (!drives.children.length) empty(drives, "Drive inventory unavailable from the last SMART check.");
@@ -173,20 +215,24 @@ function renderUsbTiles(backup, now) {
   const fresh = Number.isFinite(power.observed_at) && now - power.observed_at <= 150 && power.observed_at <= now + 30;
   const mode = power.connected === false ? "Disconnected" : ["active", "idle"].includes(power.power_state) ? "Active" : power.power_state === "standby" ? "Standby" : "Unknown";
   const mount = power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted";
-  function tile(label, value, status, note, at) {
+  function tile(label, value, status) {
     const item = node("article", undefined, "snapraid-drive " + status);
     const title = node("strong", label); title.title = label;
-    const detail = node("p", note, "note");
-    if (Number.isFinite(at) && at > 0) detail.append(document.createTextNode(" · "), stamp(at));
-    item.append(title, node("span", value), detail);
+    const state = node("span", value); state.title = value;
+    item.append(title, state);
     return item;
   }
   drives.replaceChildren(
-    tile("USB SMART", smart.status[0].toUpperCase() + smart.status.slice(1), smart.status, "Last SMART check", smart.at),
-    tile("USB power", mode, !fresh ? "unknown" : mode === "Active" ? "good" : mode === "Standby" ? "info" : "warning", fresh ? "Live observation" : "Last known / unverified", power.observed_at),
-    tile("USB mount", mount, !fresh ? "unknown" : mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "warning", fresh ? "Live observation" : "Last known / unverified", power.observed_at));
-  $("usb-power-summary").textContent = "OMV checks power and mount state once per minute without waking the USB drive. " +
-    (fresh ? "Latest check is current." : "Waiting for a current observation; displayed values may be stale.");
+    tile("USB SMART", smart.status[0].toUpperCase() + smart.status.slice(1), smart.status),
+    tile("USB power", mode, !fresh ? "unknown" : mode === "Active" ? "good" : mode === "Standby" ? "info" : "warning"),
+    tile("USB mount", mount, !fresh ? "unknown" : mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "warning"));
+  const summary = $("usb-power-summary");
+  summary.replaceChildren(document.createTextNode("OMV checks power and mount state once per minute while a dashboard tab is visible, without waking the USB drive. " +
+    (fresh ? "Latest check is current." : "Waiting for a current observation; displayed values may be stale.")));
+  if (Number.isFinite(power.observed_at) && power.observed_at > 0)
+    summary.append(document.createTextNode(" Power / mount observed: "), stamp(power.observed_at), document.createTextNode("."));
+  if (Number.isFinite(smart.at) && smart.at > 0)
+    summary.append(document.createTextNode(" Last USB SMART check: "), stamp(smart.at), document.createTextNode("."));
 }
 
 function renderBackupPreview(backup) {
@@ -242,6 +288,13 @@ function renderBackup(maintenance, now) {
   metric(metrics, "Average transfer rate", Number.isFinite(reading.average_bytes_per_second) ? (reading.average_bytes_per_second / 2**20).toFixed(1) + " MiB/s" : "—");
   metric(metrics, "USB available", size(reading.free_bytes));
   metric(metrics, "USB capacity", size(reading.capacity_bytes));
+  const shortfall = reading.capacity_shortfall || (!active ? backup.last_run?.capacity_shortfall : null);
+  if (shortfall?.remaining_files > 0 && Number.isFinite(shortfall.additional_bytes)) {
+    metric(metrics, "Extra USB space needed (estimate)", size(shortfall.additional_bytes));
+    metric(metrics, "Files still needing backup", shortfall.remaining_files);
+    metric(metrics, "Remaining file data", size(shortfall.remaining_bytes));
+    $("backup-progress").append(node("p", "Capacity estimate from the last backup inventory; includes the configured free-space reserve and temporary copy workspace. Filesystem allocation and shared extents may change the actual requirement.", "note"));
+  }
   metric(metrics, "Reserve", size(reading.reserve_bytes));
   metric(metrics, "Current file", active ? progress.current_file || "Inventory / finalization" : "—");
   metric(metrics, "Current file progress", active ? size(progress.file_bytes) + " / " + size(progress.file_size) : "—");
@@ -538,9 +591,9 @@ function renderSchedule(data) {
     const verificationTiming = schedule.monthly_after_backup === false ? `${days[schedule.monthly_weekday]} after the first successful ${days[schedule.backup_weekday]} backup each month · after that day's SnapRAID jobs; compares the saved backup inventory. Failed/missed backups wait for the next successful scheduled backup.` : `After the first ${days[schedule.backup_weekday]} backup each month · no separate fixed time.`;
     row("Monthly USB verification", schedule.backup_enabled && schedule.monthly_enabled ? verificationTiming : "Disabled");
     row("USB SMART check", schedule.backup_enabled && schedule.daily_health_enabled ? `Daily at ${clock(schedule.daily_health_minute)} · ${schedule.daily_health_allow_wake ? "may wake USB under configured policy" : "non-waking; standby readings preserve historical measurements"}.` : "Disabled");
-    row("USB power / mount status", "Every minute on OMV, independently of maintenance jobs · read-only kernel mount and non-waking power checks. Requires both v4.0 host helpers.");
+    row("USB power / mount status", "Every minute while a dashboard tab is visible, independently of maintenance jobs · read-only kernel mount and non-waking power checks. Both host helpers must support viewer heartbeats.");
     row("USB power cycle", schedule.backup_enabled && schedule.power_enabled ? `Backup and scheduled verification sessions · wake and mount after sync/scrub, immediately before USB work; unmount and request standby after that task finishes. Up to ${schedule.standby_max_attempts} standby requests, checked ${schedule.standby_verify_seconds} seconds after each.` : "Managed USB power disabled");
-    row("App restoration", "After all planned work and required production health checks; restore only the original Sonarr/Radarr states. No fixed time.");
+    row("App restoration", "After all planned work and required production health checks; restore only the original Sonarr/Radarr states. Media Manager resumes after the app startup grace. No fixed time.");
     row("Array SMART check", "After planned SnapRAID jobs and before app restoration; also after a script exits unsuccessfully.");
     row("Array accessibility monitor", `Every ${schedule.array_watch_seconds} seconds · independent of maintenance.`);
     row("Maintenance coordinator", `Every ${schedule.coordinator_seconds} seconds · new sessions start only between ${clock(schedule.hold_minute)} and ${clock(schedule.start_cutoff_minute)}; active sessions may overrun.`);
@@ -561,6 +614,7 @@ function render(data) {
   renderRemovalRules(data.removal_rules);
   renderBackup(data.maintenance, data.served_at || Date.now()/1000);
   $("version").textContent = data.version ? "v" + data.version : "—";
+  renderArrayFreeSpace(data);
   const cacheAge = data.cache_age_seconds;
   $("updated").textContent =
     cacheAge == null
@@ -715,6 +769,7 @@ async function refresh() {
     lastFetch = Date.now();
     connectionError = false;
     render(data);
+    if (!document.hidden && Date.now() - usbViewerLastRenewed >= 20000) void updateUsbViewing(true);
   } catch {
     connectionError = true;
     $("notice").hidden = false;
@@ -761,7 +816,14 @@ for (const [id, destination] of [
 }
 render({ ready: false, poll: { healthy: false } });
 refresh();
-setInterval(refresh, 10000);
+setInterval(() => { if (!document.hidden) void refresh(); }, 10000);
+setInterval(() => { if (!document.hidden) void updateUsbViewing(true); }, 20000);
+document.addEventListener('visibilitychange', () => {
+  void updateUsbViewing(!document.hidden);
+  if (!document.hidden) void refresh();
+});
+window.addEventListener('pagehide', () => { void updateUsbViewing(false); });
+window.addEventListener('pageshow', () => { if (!document.hidden) void updateUsbViewing(true); });
 setInterval(() => {
   if (!connectionError && lastFetch && Date.now() - lastFetch > 15000) {
     $("notice").hidden = false;

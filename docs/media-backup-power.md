@@ -250,9 +250,14 @@ cannot wake USB or read the inventory. See [monthly scheduling and saved invento
 ## Independent live status (4.0)
 
 The installer adds an independent once-per-minute `backup-observe` cron job.
+It checks the media host for an active visible dashboard lease before any USB
+query; no active lease means no report read, device query or status publication.
 It reads `/proc/self/mountinfo` and verifies the registered UUID/by-id identity
-before the fixed `smartctl -j -n standby,3,5 -d TYPE DEVICE` power query. There is
+before the fixed `smartctl -j=o -n standby,3,5 -d TYPE DEVICE` power query. There is
 no autodetection, full SMART read, wake, mount, filesystem scan or fallback.
-Unsupported bridges remain unknown. The observer does not write power-state.json
+Unsupported bridges remain unknown. `-j=o` includes original power-only output
+for smartctl 7.3 compatibility; exact native mode lines and matching exit codes
+are required when structured power_mode fields are absent. Old unsupported
+cache entries from the previous parser are safely rechecked. The observer does not write power-state.json
 or acquire the worker lock; its own private lock prevents concurrent observers
 and is inherited by the power-query child. No Pushover alert is sent.

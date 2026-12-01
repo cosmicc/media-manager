@@ -330,6 +330,42 @@ def fits(free, need, reclaim, reserve, scratch):
     return free - need >= scratch and free - need + reclaim >= min(free, reserve)
 
 
+def copy_order(source, destination, upgrades):
+    """Share the existing movie-first copy ordering with capacity estimates."""
+    return sorted(source, key=lambda path: (
+        0 if path in destination and destination[path].reclaim() > size_need(source[path].size)
+        else 1 if path in destination else 2 if path in upgrades else 3, str(path)))
+
+
+def remaining_capacity(source, destination, upgrades, *, free, block, reserve, scratch):
+    """Estimate added USB capacity for all unmatched files, without filesystem IO.
+
+    Replay the real copy order and budget allocation rounding, per-copy safety
+    headroom, staging scratch and the desired final reserve. Credit only blocks
+    of same-path replacements already present; no speculative cleanup/eviction
+    is assumed. Shared/reflink allocation can make this an estimate, not a promise.
+    """
+    require(all(type(value) is int and value >= 0 for value in (free, reserve, scratch))
+            and type(block) is int and block > 0, 'Invalid capacity estimate inputs')
+    remaining_files = remaining_bytes = consumed = required = 0
+    for category in CATEGORIES:
+        src, dst = source[category], destination[category]
+        for path in copy_order(src, dst, upgrades.get(category, {})):
+            entry = src[path]
+            old = dst.get(path)
+            if old is not None and entry.matches(old):
+                continue
+            remaining_files += 1
+            remaining_bytes += entry.size
+            allocation = size_need(entry.size, block)
+            required = max(required, consumed + allocation + 8 * 1024**2 + scratch - free)
+            consumed += allocation - (old.reclaim() if old is not None else 0)
+            required = max(required, consumed + 8 * 1024**2 + reserve - free)
+    return {'remaining_files': remaining_files, 'remaining_bytes': remaining_bytes,
+            'additional_bytes': max(0, required) if remaining_files else 0,
+            'reserve_bytes': reserve, 'scratch_bytes': scratch}
+
+
 def same_entry(path, e):
     """Require unchanged regular-file stat evidence immediately before an action."""
     s = path.lstat()
@@ -868,17 +904,7 @@ class Mirror:
             check_branches(self.c)
             s, d = self.src[k], self.dst[k]
             # Space-releasing replacements first; then remaining existing paths; then new paths.
-            order = sorted(
-                s,
-                key=lambda p: (
-                    (
-                        0
-                        if p in d and d[p].reclaim() > size_need(s[p].size)
-                        else 1 if p in d else 2 if p in self.upgrades.get(k, {}) else 3
-                    ),
-                    str(p),
-                ),
-            )
+            order = copy_order(s, d, self.upgrades.get(k, {}))
             for p in order:
                 self.health_gate()
                 e = s[p]
