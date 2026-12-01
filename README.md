@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v3.3** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v3.4** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -68,8 +68,9 @@ grace interval has elapsed (15 minutes by default).
 ## Getting started
 
 Follow the short [master installation guide](INSTALL.md): clone on the media
-Docker host and run `sudo python3 install.py media`, then clone on OMV and run
-`sudo python3 install.py omv`. Use those same commands for future upgrades.
+Docker host and run `sudo ./install.sh`, then do the same on OMV. The launcher
+selects the host role by hostname or asks you to choose media or OMV. Use the
+same command for future upgrades; see the guide if your checkout predates 3.4.
 The scripts preserve settings, keys, journals and existing cleanup overrides.
 Run upgrades outside maintenance, USB backups and independent SMART checks; see
 [upgrade troubleshooting](INSTALL.md#future-upgrades) for busy lock errors.

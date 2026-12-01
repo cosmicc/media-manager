@@ -10,12 +10,25 @@ The media host needs Docker Compose, an existing SSH server, and the existing
 `/usr/local/sbin/snapraid-guarded-sync` and `snapraid-guarded-scrub` scripts.
 [Extra prerequisites and nonstandard setups](INSTALL_SUPPLEMENT.md#unified-installer-reference).
 
+## Host selection
+
+`sudo ./install.sh` selects OMV for `filer`, `omv` or `openmediavault`, and media
+for `mediamanager`, `media-manager` or `media`. Matching ignores case and uses
+only those exact names; other names (including FQDNs) show `1. media` / `2. omv`.
+Enter the number for the server you are logged into. There is no default;
+invalid input repeats the question and end-of-input cancels without installation.
+Without sudo/root, the launcher prints sudo guidance and exits.
+
+Supported installer flags pass through, for example `sudo ./install.sh --no-update`
+uses the current revision. Explicit role commands remain available:
+`sudo python3 install.py media` and `sudo python3 install.py omv`.
+
 ## 1. Media Docker server
 
 ```bash
 git clone https://github.com/cosmicc/media-manager.git
 cd media-manager
-sudo python3 install.py media
+sudo ./install.sh
 ```
 
 If already cloned, use that directory instead. The installer updates the checkout,
@@ -29,7 +42,7 @@ On first installation it asks only for missing settings and cleanup choices.
 ```bash
 git clone https://github.com/cosmicc/media-manager.git
 cd media-manager
-sudo python3 install.py omv
+sudo ./install.sh
 ```
 
 First setup asks for the media host address, SSH port, its trusted fingerprint,
@@ -60,10 +73,10 @@ this monitoring active. See [drive monitoring](docs/array-monitoring.md) and
 For v3.0's repository and Docker rename, follow the [rename upgrade notes](docs/rename-upgrade.md).
 Existing checkout directories and all saved state/configuration filenames can stay as they are.
 
-In the existing checkout, run `sudo python3 install.py media` on the media host,
-then `sudo python3 install.py omv` on OMV. Each command fetches current `main`
-and upgrades that host. For an older checkout without `install.py`, run
-`git pull --ff-only` once first. Do upgrades outside active maintenance.
+In the existing checkout, run `sudo ./install.sh` on the media host,
+then on OMV. Each command fetches current `main` and upgrades that host.
+For a checkout from before v3.4, run `git pull --ff-only` as its checkout owner
+once first to obtain the executable launcher. Do upgrades outside active maintenance.
 OMV setup also refuses an active USB backup or independent SMART check. A busy
 lock error identifies its path; wait for that operation to finish and rerun.
 Never delete lock files to force an installation.

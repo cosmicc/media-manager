@@ -214,10 +214,18 @@ Rebuilding Guard alone never upgrades either host's maintenance helper.
 
 ## Installer behavior and prerequisites
 
-The normal setup is [INSTALL.md](../INSTALL.md): `sudo python3 install.py media`
-on the media Docker host, then `sudo python3 install.py omv` on OMV. Repeat the
-same commands for upgrades. The installer fast-forwards `main` without resetting
-local edits; archives use their downloaded revision. `--no-update` selects the
+The normal setup is [INSTALL.md](../INSTALL.md): run `sudo ./install.sh` on the
+media Docker host first, then on OMV. The executable shell launcher maps the six
+exact hostname aliases listed in INSTALL.md case-insensitively. Unknown names
+or failed hostname lookups use the shared `INSTALL_HOST_ROLE` guidance and
+numbered 1/media, 2/OMV prompt with no default; invalid input retries and EOF
+cancels. Non-root invocation prints sudo guidance and exits without elevation.
+It execs the existing Python installer with a fixed role, quoted arguments and
+its final exit status; `--no-update` passes through. Explicit
+`sudo python3 install.py media` / `sudo python3 install.py omv` remain available.
+Repeat the same launcher on both hosts for upgrades. Existing checkouts predating
+v3.4 need one checkout-owner `git pull --ff-only` to obtain install.sh.
+The installer fast-forwards `main` without resetting local edits; archives use their downloaded revision. `--no-update` selects the
 current checkout for offline or explicit-revision testing.
 
 Media setup reuses `.env`, existing Guard settings and `/state`, preserves the

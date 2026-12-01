@@ -166,9 +166,17 @@ cards are removed from the browser; backend archival compatibility remains.
   before the entry point. Preserve private SMART history/shared-script backups
   during uninstall. High priority applies to safety/critical diagnostics, never
   makes notification delivery into job authorization. No Guard device access.
-- install.py, scripts/host_setup.py, scripts/app_install.py,
+- install.sh, install.py, scripts/host_setup.py, scripts/app_install.py,
   scripts/enroll_maintenance_key.py, tests/test_host_setup.py — recommended
-  media-first then OMV installation/upgrade. Read INSTALL.md and
+  media-first then OMV installation/upgrade. The executable POSIX-shell launcher
+  requires root, matches only the six documented hostname aliases ignoring case,
+  and uses the shared numbered host-role prompt for unknown/failed lookups.
+  Keep the menu in scripts/install_prompts.py via ask_with_help(); never evaluate
+  hostname/input text, add a default role, automatically sudo, or bypass Python
+  installer gates. Resolve companions relative to the script, quote arguments,
+  preserve installer flags/exit status, and run tests/test_install_shell.py plus
+  sh -n install.sh after changes. Explicit Python role commands remain supported.
+  Read INSTALL.md and
   [installer workflow](docs/maintenance.md#installer-behavior-and-prerequisites).
   Fast-forward as checkout owner without discarding edits; retain `.env`,
   existing bind-mounted `/state`, runtime IDs, status port and standard Compose

@@ -3,6 +3,30 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.4 - 11.30.2026
+
+### Added
+
+- Executable root-level `install.sh`: selects OMV for filer, omv or openmediavault,
+  and media for mediamanager, media-manager or media (case-insensitive).
+- Numbered media/OMV selection with guidance and no default for unknown or
+  unavailable hostnames; invalid input retries and EOF cancels safely.
+- Shell integration tests for every alias, sudo refusal, fallback selection,
+  quoted paths/arguments, lookup failures and installer exit-code propagation.
+
+### Changed
+
+- Use `sudo ./install.sh` as the standard installation/upgrade entry point on both
+  hosts, media first. Keep explicit `install.py media` / `install.py omv` available.
+- Forward installer flags to the existing Python entry point and preserve all
+  existing upgrade, locking, deployment and recovery checks.
+
+### Fixed
+
+- Refuse non-root launch with sudo guidance instead of attempting elevation.
+- Locate the Python installer relative to the launcher when run from another
+  directory, including checkout paths containing spaces.
+
 ## 3.3 - 11.30.2026
 
 ### Added
