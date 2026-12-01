@@ -19,7 +19,8 @@ path before changing power or mount state. Unavailable or ambiguous protection
 identity refuses the action. The code never guesses a `/dev/sdX` name or discovers
 an arbitrary replacement disk.
 
-After copying and any planned verification, the worker collects final SMART and
+After copying or the separately scheduled Monday verification (or a frozen legacy
+combined plan), the worker collects final SMART and
 saves host-local and USB-side reports while the disk is active. The coordinator
 reaps the worker, flushes responsive storage, checks users with `fuser`, performs a
 **normal** unmount and requests standby. No filesystem read, capacity query or
@@ -104,26 +105,25 @@ An explicit manual standby command still performs the safe unmount checks.
 
 ## Monthly verification
 
-The **first Thursday backup each month** runs file-size/whole-second-timestamp
-verification immediately after copying, in the same worker and USB power cycle.
-Sonarr/Radarr stay stopped until this phase finishes. If the weekly backup weekday
-is intentionally changed, monthly verification follows that first weekly backup
-slot of the month. It has no independent fixed start time.
+The first successful scheduled Thursday backup of each month saves its inventory
+and reserves the following Monday for verification, after Monday's SnapRAID work.
+Monday has a separate USB power cycle and verification-only worker. It compares
+saved backup sizes/timestamps (or optional Thursday checksum references), so later
+library changes do not invalidate it. See [monthly scheduling](media-backup.md#monthly-verification-on-the-following-monday).
 
-The original session date determines the month and first-week slot, including
-overruns into another day/month. The journal freezes the plan and verification
-mode; cron repeats, restarts and lost acknowledgements never repeat the slot.
-Manual backups and manual verification do not consume the automatic monthly slot.
-A missed first-week session does not trigger a surprise later verification.
-A failed monthly check is recorded and requires operator review; it is not retried
-by every cron tick. Use `backup-verify` for an explicit later check.
+The original backup date determines the verification month and due Monday,
+including cross-month slots. Plans and inventory IDs persist through restarts and
+overruns. A failed/missed backup waits for the next successful scheduled backup;
+a missed Monday does not run late. A failed verification requires review/explicit
+retry. `backup-retry` keeps that failed verification's operation and inventory;
+`backup-verify` remains a separate manual comparison to current sources.
 
-Default `full_checksums: false` matches the selected size/timestamp policy.
-It is a quick comparison, not proof of identical content or complete decoding.
-`full_checksums: true` enables SHA-256 comparisons and can take many hours.
-Expected missing TV copies under capacity policy remain distinct from outdated
-existing copies or missing/outdated movies. Preserve the existing verification
-rules rather than assuming capacity-limited TV coverage is 100%.
+Default `full_checksums: false` checks sizes/timestamps, not byte contents or
+complete decoding. `full_checksums: true` collects Thursday references and hashes
+the USB on Monday, which can take many hours. Actual backup coverage and TV
+capacity omissions remain separate from verification of the saved inventory.
+Already active sessions and explicit `weekday: "after_backup"` retain the old
+first-week combined worker/power cycle and current-source verification behavior.
 
 ## Non-waking daily SMART
 
@@ -237,3 +237,22 @@ Automated tests use synthetic devices, SMART JSON and mount/command responses,
 plus real fork/lock inheritance. They do not establish standby support, spin-up
 time, USB bridge behavior or XFS unmount reliability on real hardware. Validate
 these explicitly before relying on unattended power management.
+
+## Separate monthly Monday cycle
+
+Monthly verification defaults to the Monday after the first successful scheduled
+Thursday backup, after Monday's SnapRAID jobs. It uses `verification_allow_wake`
+and `standby_after_verification` rather than backup-specific power flags. Both
+cycles retain the same identity, exclusion, worker-exit, normal-unmount and bounded
+standby-retry checks. The Thursday inventory is host-local; status publication
+cannot wake USB or read the inventory. See [monthly scheduling and saved inventory](media-backup.md#monthly-verification-on-the-following-monday).
+
+## Independent live status (4.0)
+
+The installer adds an independent once-per-minute `backup-observe` cron job.
+It reads `/proc/self/mountinfo` and verifies the registered UUID/by-id identity
+before the fixed `smartctl -j -n standby,3,5 -d TYPE DEVICE` power query. There is
+no autodetection, full SMART read, wake, mount, filesystem scan or fallback.
+Unsupported bridges remain unknown. The observer does not write power-state.json
+or acquire the worker lock; its own private lock prevents concurrent observers
+and is inherited by the power-query child. No Pushover alert is sent.

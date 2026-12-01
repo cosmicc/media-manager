@@ -1,8 +1,9 @@
 """OMV-only registered USB lifecycle; status reads never touch the backup disk.
 
-All callers hold the standalone backup lock. Mutating manual/worker operations
+Mutating callers hold the standalone backup lock. Manual/worker operations
 also hold maintenance and array-writer locks. Normal unmount and confirmed worker
 exit are prerequisites for standby; no deep sleep, reset or force-unmount exists.
+The independent live_observation function is read-only and owns no power journal.
 """
 
 from dataclasses import dataclass
@@ -310,6 +311,53 @@ def parse_probe(result) -> str:
     ):
         return "unsupported"
     return "failed"
+
+
+def live_observation(config: dict) -> dict:
+    """Read kernel mounts and explicit non-waking SAT power state without writes.
+
+    This telemetry path deliberately does not use save(): backup workers own the
+    power journal. No filesystem access, SMART autodetection or fallback is allowed.
+    """
+    observed = {"observed_at": time.time(), "connected": None,
+                "mounted": None, "power_state": "unknown"}
+    try:
+        observed["mounted"] = mounted(config)
+        disk = target(config)
+        observed["connected"] = True
+        if observed['mounted']:
+            # A different filesystem at the configured directory is not the USB.
+            observed['mounted'] = None
+            for line in MOUNTINFO.read_text().splitlines():
+                columns = line.split()
+                mountpoint = re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), columns[4])
+                if mountpoint == config['backup_mount']:
+                    major, minor = map(int, columns[2].split(':'))
+                    if os.makedev(major, minor) == disk.partition_number:
+                        observed['mounted'] = True
+                    break
+        if not config.get("smart_device_type"):
+            observed["last_error"] = "device_type_required"
+            return observed
+        if saved(config).get("probe_result") == "unsupported":
+            observed.update(probe_result="unsupported", last_error="probe_unsupported")
+            return observed
+        result = cmd("smartctl", "-j", "-n", "standby,3,5", "-d",
+                     config["smart_device_type"], disk.device,
+                     timeout=min(20, policy(config)["command_timeout_seconds"]))
+        unchanged(config, disk)
+        mode = parse_probe(result)
+        observed.update(probe_result=mode,
+                        power_state=mode if mode in ("active", "idle", "standby") else "unknown",
+                        last_error=None if mode in ("active", "idle", "standby") else "probe_" + mode)
+    except FileNotFoundError:
+        if observed['connected']:
+            observed.update(last_error='probe_unsupported', probe_result='unsupported')
+        else:
+            observed.update(connected=False, last_error="device_missing")
+    except (OSError, BackupError, ValueError, subprocess.SubprocessError):
+        observed.update(power_state="unknown", last_error="identity_unverified")
+    return observed
 
 
 def probe(config: dict, *, retest=False) -> dict:

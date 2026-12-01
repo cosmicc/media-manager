@@ -17,7 +17,8 @@ import subprocess
 import sys
 import tempfile
 
-from maintenance import atomic_json, ssh_command, pushover_keys
+from maintenance import (atomic_json, ssh_command, pushover_keys,
+                         USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE)
 from media_backup_common import BackupError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
@@ -95,7 +96,7 @@ class UpgradeInstaller(Installer):
     def helper(self) -> None:
         """Validate the complete bundle before upgrading the sidecar, then entry point."""
         backup_definitions = ({'BackupError', 'atomic_json'}, {'HealthMonitor', 'parse_smart'}, {'Mirror', 'inventory'},
-                              {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'})
+                              {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'}, {'capture_manifest', 'verify_manifest'})
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (GUARDED_HELPER, GUARDED_SOURCE, 0o644, {"Workflow", "load_settings"}),
@@ -500,6 +501,13 @@ def install_omv(installer: UpgradeInstaller, execute=run) -> None:
     else:
         installer.info(watch_lock, private=True)
     installer.schedule(WATCH_CRON, WATCH_SCHEDULE)
+    installer.directory(installer.paths.path(str(USB_STATUS_DIRECTORY)), private=True)
+    usb_lock = installer.paths.path(str(USB_STATUS_DIRECTORY)) / 'lock'
+    if not installer.existing(usb_lock):
+        installer.file(usb_lock, b'', 0o600, private=True)
+    else:
+        installer.info(usb_lock, private=True)
+    installer.schedule(USB_STATUS_CRON, USB_STATUS_SCHEDULE)
     from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
     installer.schedule(HEALTH_CRON, HEALTH_SCHEDULE)
     configure_omv_schedule(installer, execute)

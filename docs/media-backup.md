@@ -356,9 +356,70 @@ remain private.
 ## Disk power and monthly verification
 
 New 3.0 sessions manage the registered USB wake/mount/unmount/standby lifecycle.
-The first Thursday backup each month also runs file-size/timestamp verification
-before final health/reporting and disk shutdown. Manual backups leave that slot
-independent. Daily SMART uses non-waking guards and preserves historical readings
+Monthly verification defaults to the Monday after the first successful scheduled
+Thursday backup, using its saved inventory and a separate supervised power cycle.
+Manual backups leave that slot independent. Daily SMART uses non-waking guards and preserves historical readings
 while the disk sleeps. See the [power workflow](media-backup-power.md) for all
 configuration, compatibility testing, dependencies, CLI commands and limitations.
 No production disks receive this policy; no Guard privileges/mounts are added.
+
+## Monthly verification on the following Monday
+
+Thursday copying stays unchanged. New sessions default to verification on the
+Monday following the first **successful scheduled backup** of each backup month,
+after all of Monday's planned SnapRAID jobs and production health observations.
+Failed/missed Thursday backups do not consume the month: the next successful
+scheduled backup can supply its inventory and reserve the following Monday.
+Manual backup runs do not consume these automatic slots.
+
+The successful backup saves an immutable SQLite inventory under private OMV state
+`/var/lib/torrent-guard-media-backup/verification-manifests/`, bound to its session,
+original scheduled backup date, verification month and registered USB UUID.
+Monday checks the USB against this inventory, not the later source library.
+Default verification checks actual backup file sizes and timestamps. Optional
+full checksums save SHA-256 references on Thursday (from matching source files,
+or retained backup files without a matching source); Monday hashes the USB files
+against those saved references. Existing copy-time verification remains unchanged.
+Metadata-only verification does not certify byte contents or full library coverage.
+
+Monday uses a verification-only supervised worker; it does not copy, remove stale
+files or evict TV. It keeps the app hold, process-identity/lock/SMART/thermal and
+production restoration checks. It wakes/mounts USB only after sync/scrub, saves
+reports/final SMART before reaping, then normally unmounts and verifies standby.
+Its `last-verify.json` is separate from Thursday's `last-run.json`/`last-success.json`.
+Private inventories are retained as evidence; no browser operation reads them.
+
+In the existing `media_backup.monthly_verification` settings:
+
+```json
+{"enabled": true, "full_checksums": false, "weekday": "monday"}
+```
+
+The Monday default also applies when older configuration omits `weekday`. No new
+cron job is needed. `weekday: "after_backup"` explicitly retains the earlier
+first-week combined backup/verification behavior. Existing Monday-backup setups
+that omit the new setting retain that combined mode to avoid two USB tasks on the
+same day; an explicit Monday verification with Monday backups is rejected.
+
+Already active sessions retain their frozen plans. New daily sessions preserve
+queued original dates and inventory IDs across restart/day/month boundaries. A
+verification slot belongs to the backup month even when its Monday is in the next
+month. A missed Monday is marked missed, without running late on Tuesday; an
+actual failed verification is terminal until explicit review/retry. `backup-retry`
+after a verification failure retries verification against the same saved inventory,
+never silently changes it into a backup. Later backups may legitimately supersede
+that old inventory, so retain the failed report and review before retrying.
+
+Upgrade the media helper/container first and OMV second, outside active work.
+Both helpers are needed for the extended schedule and verification status fields.
+Existing configuration, registrations, media and journals remain in place.
+
+## Live dashboard status (4.0)
+
+Upgrade both helpers, media first then OMV, outside active maintenance. The OMV
+installer installs a separate minute-by-minute USB observer; it runs even while
+sync/scrub/backup occupies the coordinator. The restricted media agent accepts
+validated telemetry before the first maintenance session and writes a separate
+public sidecar. This cannot stop/start apps, modify journals, clear a hold or
+certify restoration. Idle publishers use current settings, while active sessions
+retain their frozen configuration. No registration reset is needed.

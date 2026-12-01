@@ -621,6 +621,22 @@ class PowerTests(unittest.TestCase):
         self.assertTrue(report["usb_report_saved"])
         self.assertNotIn("standby,now", self.names())  # Parent reaps the worker first.
 
+    def test_scheduled_snapshot_verification_uses_saved_inventory_without_copy_or_live_comparison(self):
+        atomic_json(self.root / "last-run.json", {"sentinel": "Thursday backup"})
+        plan = {"slot": "2026-11", "status": "pending", "full_checksums": False,
+                "source_backup_slot": "2026-11-05", "due_date": "2026-11-09", "manifest_id": "a" * 32}
+        with patch("media_backup_verification.verify_manifest") as verify:
+            result, events, mirror = self.worker_fixture(operation="verify", monthly=plan)
+        self.assertEqual(result, 0)
+        mirror.sync.assert_not_called()
+        mirror.verify.assert_not_called()
+        verify.assert_called_once()
+        self.assertEqual(events, ["initial SMART", "final SMART", "USB report"])
+        report = json.loads((self.root / "last-verify.json").read_text())
+        self.assertEqual(report["monthly_verification"]["status"], "complete")
+        self.assertEqual(json.loads((self.root / "last-run.json").read_text()), {"sentinel": "Thursday backup"})
+        self.assertNotIn("standby,now", self.names())
+
     def test_manual_verification_preserves_backup_report(self):
         atomic_json(self.root / "last-run.json", {"sentinel": "previous backup"})
         result, events, mirror = self.worker_fixture(operation="verify")

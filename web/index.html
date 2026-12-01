@@ -94,7 +94,7 @@
           <p class="note">Weekly mirror after the session’s SnapRAID jobs · read-only status</p></div>
           <span id="backup-state" role="status">Not configured</span>
         </div>
-        <div id="usb-smart-drives" class="snapraid-drives" aria-label="USB drive SMART health"></div>
+        <div id="usb-smart-drives" class="snapraid-drives" aria-label="USB SMART, power and mount status"></div>
         <p id="usb-power-summary" class="note" role="status">USB drive status unavailable.</p>
         <p id="backup-schedule" class="note">Waiting for OMV status.</p>
         <dl id="backup-metrics" class="backup-metrics"></dl>
@@ -105,6 +105,20 @@
           <div id="backup-temperature" class="backup-temperature"></div>
           <dl id="backup-health" class="backup-metrics"></dl>
           <div id="backup-history" class="note"></div>
+        </details>
+        <details id="backup-preview" class="backup-preview">
+          <summary>Example backup report preview</summary>
+          <p id="backup-preview-note" class="note"></p>
+          <p class="preview-label">Example preview — sample values, not a real backup result.</p>
+          <dl class="backup-metrics">
+            <div class="backup-metric"><dt>Example result</dt><dd>Complete</dd></div>
+            <div class="backup-metric"><dt>Example elapsed time</dt><dd>2h 15m</dd></div>
+            <div class="backup-metric"><dt>Example transferred</dt><dd>120 GiB</dd></div>
+            <div class="backup-metric"><dt>Example copied files</dt><dd>48 / 48</dd></div>
+            <div class="backup-metric"><dt>Example movies coverage</dt><dd>100%</dd></div>
+            <div class="backup-metric"><dt>Example television coverage</dt><dd>92%</dd></div>
+          </dl>
+          <p class="note">Actual USB health, power and mount observations appear in the tiles above. These examples do not change saved reports or indicate that a backup ran.</p>
         </details>
       </section>
       <div class="bottom-grid">

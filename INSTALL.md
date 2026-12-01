@@ -111,4 +111,11 @@ The master OMV installer installs missing disk utilities (plus the configured
 alternative standby tool); it does not run disk power commands. Perform the
 [explicit compatibility test](docs/media-backup-power.md#installation-migration-and-compatibility)
 outside maintenance before unattended use. Monthly size/timestamp verification
-shares the first Thursday backup session and its USB wake/standby cycle.
+runs on the Monday after the first successful Thursday backup, after SnapRAID,
+with its own USB cycle and a saved backup inventory. Existing active plans retain
+their original behavior; see [monthly scheduling](docs/media-backup.md#monthly-verification-on-the-following-monday).
+
+Version 4.0 adds an independent OMV USB-status cron job. Upgrade the media host
+first, then OMV with `sudo ./install.sh`, outside active maintenance. Existing
+registration and backup history are preserved; do not delete state to refresh
+the dashboard. Allow a minute for the first non-waking observation.

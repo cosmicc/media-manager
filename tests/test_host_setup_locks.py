@@ -105,6 +105,18 @@ class SetupLockTests(InstallerFixture):
                                     self.backup_path, self.array])
         self.assert_released()
 
+    def test_active_usb_observer_prevents_bundle_upgrade(self):
+        observer = self.paths.path('/var/lib/media-manager-usb-status/lock')
+        observer.parent.mkdir(parents=True, mode=0o700)
+        observer.touch(mode=0o600)
+        with self.external_lock(observer):
+            with self.assertRaisesRegex(InstallError, 'busy'):
+                with host_setup.idle_setup('omv'):
+                    self.fail('Observer must exclude helper replacement')
+        with host_setup.idle_setup('omv'):
+            self.assert_locked(observer)
+        self.assert_released()
+
     def test_actual_independent_health_context_excludes_installer(self):
         config = backup.configuration({})
         config.update(enabled=True, daily_health_enabled=True)

@@ -3,6 +3,42 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.0 - 12.01.2026
+
+### Added
+
+- Independent once-per-minute, non-waking OMV USB power and mount observations,
+  displayed alongside cached SMART in uniformly sized drive tiles.
+- Clearly labeled example backup report preview, expanded before results exist;
+  examples never replace real observations or write backup history.
+
+- Monthly USB verification on the Monday following the first successful scheduled
+  backup of each month, after that Monday's SnapRAID jobs and health checks.
+- Private, immutable backup inventories so delayed verification checks the original
+  USB backup instead of a library that may have changed over the weekend.
+- Dashboard verification schedule/source dates, last verification report and health.
+
+### Changed
+
+- Thursday backups remain unchanged. Failed or missed backups wait for the next
+  successful scheduled backup before reserving monthly verification.
+- Monday verification has its own supervised verification-only worker and USB
+  wake/mount/unmount/standby cycle; it never copies/removes media or consumes a
+  weekly backup slot. Preserve active plans and explicit legacy after-backup mode.
+
+### Fixed
+
+- Idle backup publication uses current registration rather than a previous
+  session's disabled configuration; status works before the first maintenance run.
+- Missing backup telemetry no longer incorrectly claims backup is not configured.
+
+- Avoid treating legitimate library changes after backup as Monday verification
+  failures. Optional SHA-256 uses saved Thursday references; default metadata
+  verification continues checking file sizes and timestamps.
+- Preserve original source dates and inventory identity across restarts, recovery
+  and explicit verification retry. Missed Monday sessions are reported without
+  automatic late execution; worker uncertainty still retains the maintenance hold.
+
 ## 3.9 - 12.01.2026
 
 ### Added

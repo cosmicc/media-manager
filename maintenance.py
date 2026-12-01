@@ -50,6 +50,11 @@ DEFAULT_STATUS = Path("/config/torrent-guard/maintenance.json")
 REMOTE_CONFIG = Path("/etc/torrent-guard-maintenance.json")
 AGENT_DIRECTORY = Path("/var/lib/torrent-guard-maintenance-agent")
 AGENT_CONFIG = Path("/etc/torrent-guard-maintenance-agent.json")
+USB_STATUS_DIRECTORY = Path('/var/lib/media-manager-usb-status')
+USB_STATUS_CRON = '/etc/cron.d/media-manager-usb-status'
+USB_STATUS_SCHEDULE = ('# media-manager independent non-waking USB status\n'
+                       'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
+                       '* * * * * root /usr/local/sbin/media-maintenance backup-observe\n')
 
 
 LOG = logging.getLogger(__name__)
@@ -186,6 +191,27 @@ def elapsed_time(seconds: int) -> str:
 
 
 def read_maintenance(state_db: str | Path) -> dict:
+    """Merge read-only USB telemetry without changing any maintenance hold."""
+    result = _read_maintenance_marker(state_db)
+    try:
+        from media_backup_control import validate_public_status
+        path = Path(state_db).parent / 'media-backup-status.json'
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError('Invalid telemetry file')
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError('Oversized telemetry file')
+        backup = validate_public_status(json.loads(raw))
+        if backup.get('updated_at', 0) >= result.get('media_backup', {}).get('updated_at', 0):
+            result['media_backup'] = backup
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
+        pass  # Optional telemetry cannot weaken the independent safety marker.
+    return result
+
+
+def _read_maintenance_marker(state_db: str | Path) -> dict:
     """Read bounded host-published status; an unreadable marker suspends Guard."""
     path = Path(state_db).parent / "maintenance.json"
     try:
@@ -231,6 +257,8 @@ def schedule_snapshot(backup: dict, policy: dict, thresholds: dict) -> dict:
         "backup_enabled": backup["enabled"],
         "backup_weekday": WEEKDAYS.index(backup["weekday"]),
         "monthly_enabled": backup.get("monthly_verification", {}).get("enabled", False),
+        "monthly_after_backup": backup.get("monthly_verification", {}).get("weekday", "after_backup") == "after_backup",
+        "monthly_weekday": 0,
         "daily_health_enabled": backup["daily_health_enabled"],
         "daily_health_minute": hours * 60 + minutes,
         "power_enabled": power["enabled"],
@@ -246,7 +274,7 @@ def validate_schedule_status(data: dict) -> dict:
     fields = {
         "hold_minute", "sync_minute", "start_cutoff_minute", "scrub_weekday",
         "catchup_active", "coverage_problem", "catchup_start", "catchup_stop",
-        "backup_enabled", "backup_weekday", "monthly_enabled", "daily_health_enabled",
+        "backup_enabled", "backup_weekday", "monthly_enabled", "monthly_after_backup", "monthly_weekday", "daily_health_enabled",
         "daily_health_minute", "coordinator_seconds", "array_watch_seconds",
         "power_enabled", "daily_health_allow_wake", "standby_max_attempts", "standby_verify_seconds",
     }
@@ -255,10 +283,10 @@ def validate_schedule_status(data: dict) -> dict:
     for key in ("hold_minute", "sync_minute", "start_cutoff_minute", "daily_health_minute"):
         if type(data[key]) is not int or not 0 <= data[key] < 1440:
             raise ValueError("Invalid schedule time")
-    for key in ("scrub_weekday", "backup_weekday"):
+    for key in ("scrub_weekday", "backup_weekday", "monthly_weekday"):
         if type(data[key]) is not int or not 0 <= data[key] <= 6:
             raise ValueError("Invalid schedule weekday")
-    for key in ("coverage_problem", "backup_enabled", "monthly_enabled", "daily_health_enabled",
+    for key in ("coverage_problem", "backup_enabled", "monthly_enabled", "monthly_after_backup", "daily_health_enabled",
                 "power_enabled", "daily_health_allow_wake"):
         if type(data[key]) is not bool:
             raise ValueError("Invalid schedule flag")
@@ -644,6 +672,51 @@ def private_directory(path: Path) -> None:
         raise MaintenanceError("State directory must be root-owned, mode 0700, without symlinks")
 
 
+def observe_backup(settings: dict, state_directory: Path,
+                   directory: Path = USB_STATUS_DIRECTORY) -> None:
+    """Publish independent, bounded USB telemetry even during a long array job.
+
+    The nonce acknowledges delivery only. This channel cannot control containers,
+    modify recovery state or certify restoration, and needs no existing session.
+    """
+    from media_backup_control import configuration, snapshot, validate_public_status
+    from media_backup_power import live_observation
+    from media_backup_common import ACTIVE_LOCK_FDS
+    import base64
+    private_directory(directory)
+    fd = os.open(directory / 'lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise MaintenanceError('USB observation lock must be private and root-owned')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        path = state_directory / 'state.json'
+        state = root_config(path) if path.exists() else {}
+        config = (state['media_backup_config'] if state.get('active') and 'media_backup_config' in state
+                  else configuration(settings.get('media_backup')))
+        public = snapshot(config, state)
+        if config.get('enabled'):
+            ACTIVE_LOCK_FDS.add(lock.fileno())
+            try:
+                public['power_management'].update(live_observation(config))
+            finally:
+                ACTIVE_LOCK_FDS.discard(lock.fileno())
+        public = validate_public_status(public)
+        payload = json.dumps(public, separators=(',', ':'), allow_nan=False).encode()
+        if len(payload) > 65536:
+            raise MaintenanceError('USB status exceeds publication bound')
+        nonce = uuid.uuid4().hex
+        request = 'backup_observation:' + base64.urlsafe_b64encode(payload).decode() + ' ' + nonce
+        reply = subprocess.run(ssh_command(settings, request), check=True, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+        acknowledgement = json.loads(reply.stdout)
+        if acknowledgement != {'ok': True, 'session': nonce, 'telemetry': True}:
+            raise MaintenanceError('USB status publication was not acknowledged')
+
+
 def watch_array(settings: dict, directory: Path = WATCH_DIRECTORY) -> None:
     """Independently check array accessibility and journal each alert before sending.
 
@@ -861,7 +934,7 @@ class RemoteCoordinator(Coordinator):
                     "to their original running states (previously running apps restarted).\n"
                     + self.state.get("scrub_policy_detail", "")
                     + self.completion_times("sync", "scrub", "media_backup")
-                    + ("\nUSB backup: " + self.state['backup_result'] if 'backup_result' in self.state else "")
+                    + (("\nUSB verification: " if self.state.get('operation') == 'verify' else "\nUSB backup: ") + self.state['backup_result'] if 'backup_result' in self.state else "")
                     + ("\nProduction array: healthy after required checks" if 'media_backup' in self.state['jobs'] and self.state.get('array_checks_v1') else "")
                     + ("\nTotal maintenance: " + elapsed_time(max(0, int(time.time()-self.state['started_at']))) if 'media_backup' in self.state['jobs'] and 'started_at' in self.state else ""), status=True)
         self.notify_policy_notices()
@@ -1157,6 +1230,14 @@ class RemoteCoordinator(Coordinator):
             except (ValueError, TypeError, KeyError):
                 LOG.warning("Prior dashboard results unavailable; maintenance history retained privately")
         verification_history = dict((self.state or {}).get('verification_history', {}))
+        verification_plans = {slot: dict(plan) for slot, plan in (self.state or {}).get('verification_plans', {}).items()}
+        from media_backup_verification import validate_plan
+        for slot, plan in verification_plans.items():
+            validate_plan(plan)
+            if plan['status'] == 'pending' and plan['due_date'] < now.date().isoformat():
+                plan['status'] = 'missed'
+                verification_history[slot] = 'missed'
+                LOG.warning('Monthly USB verification missed for %s after backup %s; no late automatic execution', slot, plan['source_backup_slot'])
         backup_history = dict((self.state or {}).get('backup_history', {}))
         if self.backup_settings['enabled'] and self.state and not self.state.get('backup_only'):
             from datetime import date, timedelta
@@ -1179,6 +1260,8 @@ class RemoteCoordinator(Coordinator):
                       "diff_max_changed_percent": self.diff_percent,
                       "started_at": time.time(), "backup_history": backup_history,
                       "verification_history": dict(sorted(verification_history.items())[-36:]),
+                      "verification_plans": dict(sorted(verification_plans.items())[-36:]),
+                      "operation": "backup",
                       "media_backup_config": self.backup_settings.copy(),
                       "snapraid_status": snapraid_status}
         if now.weekday() == SCRUB_WEEKDAY:
@@ -1199,6 +1282,22 @@ class RemoteCoordinator(Coordinator):
                     if verification:
                         self.state['monthly_verification'] = verification
                         self.state['verification_history'][verification['slot']] = 'pending'
+                    else:
+                        from media_backup_verification import verification_candidate
+                        candidate = verification_candidate(self.backup_settings, now.date(),
+                            self.state['verification_history'], self.state['verification_plans'], self.state['session'])
+                        if candidate:
+                            self.state['verification_candidate'] = candidate
+            due = [dict(plan) for plan in self.state['verification_plans'].values()
+                   if plan['status'] == 'pending' and plan['due_date'] == now.date().isoformat()]
+            if (self.backup_settings['monthly_verification']['enabled']
+                    and self.backup_settings['monthly_verification']['weekday'] == 'monday' and due):
+                if len(due) != 1 or 'media_backup' in self.state['jobs']:
+                    raise MaintenanceError('Monthly verification overlaps another USB task; review configured backup weekday')
+                self.state['monthly_verification'] = due[0]
+                self.state['jobs']['media_backup'] = 'pending'
+                self.state['operation'] = 'verify'
+                self.state['backup_trigger'] = 'monthly'
         self.save()
 
     def stop_writers(self) -> None:
@@ -1322,11 +1421,13 @@ class RemoteCoordinator(Coordinator):
 
     def publish_backup(self) -> None:
         """Push sanitized bounded status through the existing restricted channel."""
-        if not self.state.get('media_backup_config', {}).get('enabled'):
-            return
         try:
             from media_backup_control import snapshot
-            public = snapshot(self.state['media_backup_config'], self.state)
+            config = (self.state.get('media_backup_config', self.backup_settings)
+                      if self.state.get('active') else self.backup_settings)
+            if not config.get('enabled'):
+                return
+            public = snapshot(config, self.state)
             payload = json.dumps(public, separators=(',', ':'), allow_nan=False).encode()
             # Restricted verbs accept only a bounded URL-safe encoded JSON payload.
             import base64
@@ -1358,6 +1459,11 @@ class RemoteCoordinator(Coordinator):
         assert_no_snapraid()
         self.remote('media_backup')  # Old agents reject this before any USB writes.
         jobs['media_backup'] = 'running'
+        if self.state.get('monthly_verification'):
+            self.state['monthly_verification']['status'] = 'running'
+            if self.state['monthly_verification'].get('manifest_id'):
+                plan = self.state['monthly_verification']
+                self.state['verification_plans'][plan['slot']] = dict(plan)
         self.state['backup_process_terminated'] = False
         self.state.pop('backup_process', None)
         self.state.pop('backup_worker_result', None)
@@ -1365,7 +1471,11 @@ class RemoteCoordinator(Coordinator):
         self.state.setdefault('job_attempts', {})['media_backup'] = 1
         self.save()
         try:
-            report = supervise(self)
+            if self.state.get('operation') == 'verify':
+                report = supervise(self, operation='verify',
+                                   full=self.state['monthly_verification']['full_checksums'])
+            else:
+                report = supervise(self)
         except (OSError, RuntimeError):
             if self.state.get('backup_process') is not None:
                 raise  # A possibly live child always retains its hold.
@@ -1375,7 +1485,7 @@ class RemoteCoordinator(Coordinator):
             with backup_lock(), array_job_lock():
                 self.state['backup_process_terminated'] = True
                 from media_backup_control import record_failed_attempt
-                report = record_failed_attempt(self.state['session'], 'launch_failed')
+                report = record_failed_attempt(self.state['session'], 'launch_failed', self.state.get('operation', 'backup'))
             self.notify('backup_launch_failed', 'Media backup could not start',
                         'USB backup did not launch; inspect OMV locks and local state. Production safety checks still govern restoration.', priority=1)
         if not self.state.get('backup_process_terminated'):
@@ -1389,6 +1499,11 @@ class RemoteCoordinator(Coordinator):
             status = (report.get('monthly_verification') or {}).get('status', 'failed')
             verification.update(status=status, finished_at=time.time())
             self.state['verification_history'][verification['slot']] = status
+            if verification.get('manifest_id'):
+                self.state['verification_plans'][verification['slot']] = dict(verification)
+        elif report['status'] == 'complete' and self.state.get('verification_candidate'):
+            from media_backup_control import reserve_monthly_verification
+            reserve_monthly_verification(self, report)
         jobs['media_backup'] = 'complete'
         self.state.setdefault('job_elapsed_seconds', {})['media_backup'] = report.get('elapsed_seconds', 0)
         slot = self.state.get('backup_weekly_slot')
@@ -1424,7 +1539,7 @@ class RemoteCoordinator(Coordinator):
             if 'media_backup' in self.state['jobs']:
                 from media_backup_control import complete_notification
                 from media_backup_common import STATE
-                report_path = STATE/'last-run.json'
+                report_path = STATE/('last-verify.json' if self.state.get('operation') == 'verify' else 'last-run.json')
                 if report_path.exists():
                     report = json.loads(report_path.read_text())
                     if report.get('session') == self.state['session']:
@@ -1482,6 +1597,23 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
     if not isinstance(request, str) or len(request) > 90000:
         raise MaintenanceError('Oversized restricted maintenance request')
     words = shlex.split(request)
+    if len(words) == 2 and words[0].startswith('backup_observation:'):
+        from media_backup_control import validate_public_status
+        import base64
+        if not re.fullmatch(r'[0-9a-f]{32}', words[1]):
+            raise MaintenanceError('Invalid telemetry nonce')
+        try:
+            payload = base64.b64decode(words[0].split(':', 1)[1], altchars=b'-_', validate=True)
+            if len(payload) > 65536:
+                raise ValueError('Oversized telemetry')
+            decoded = json.loads(payload)
+            if isinstance(decoded, dict) and any(key in decoded for key in ('sonarr_running', 'radarr_running', 'restoration_confirmed')):
+                raise ValueError('Telemetry cannot certify app state')
+            public = validate_public_status(decoded)
+        except (RuntimeError, ValueError, TypeError, KeyError, RecursionError) as exc:
+            raise MaintenanceError('Invalid USB telemetry') from exc
+        atomic_json(status_file.parent / 'media-backup-status.json', public, 0o644)
+        return {'ok': True, 'session': words[1], 'telemetry': True}
     progress = None
     array = None
     if len(words) == 2 and words[0].startswith("array_status:"):
@@ -1580,7 +1712,7 @@ def main() -> int:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)
             return 1
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tick", "status", "retry", "watch-array", "backup-status", "backup-preview", "backup-run", "backup-verify",
+    parser.add_argument("command", choices=("tick", "status", "retry", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
         "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
         "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
@@ -1601,6 +1733,13 @@ def main() -> int:
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("This OMV coordinator must run as root")
+    if args.command == 'backup-observe':
+        try:
+            observe_backup(root_config(args.config), args.state_dir)
+            return 0
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            LOG.warning('USB status observation/publication unavailable; maintenance controls unchanged')
+            return 1
     if args.command == 'watch-array':
         try:
             watch_array(root_config(args.config))

@@ -72,7 +72,7 @@ Cleanup requires an integrated successful run; rollback leaves schedules disable
 No production deployment, destructive backup or migration happens automatically.
 Dashboard palette remains [navy/cyan](docs/status-palette.svg); bounded status is
 read-only and uses fixed fields, numeric observations and filename basenames.
-Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all six new
+Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all backup
 modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or disks.
 
 ## Schedule and USB status dashboard (v3.6)
@@ -692,9 +692,10 @@ registration disabled to permit explicit legacy SMART incident acknowledgement.
 Follow [power management](docs/media-backup-power.md). Use the registered UUID,
 verified whole-disk by-id alias and explicit bridge type; exclude OS and guarded
 production data/parity backing devices before power/mount changes. New sessions
-freeze power policy and the first-week monthly verification slot. Default monthly
-verification follows the first Thursday backup and compares sizes/timestamps,
-sharing its worker, app hold and power cycle; manual runs do not consume that slot.
+freeze power policy and monthly scheduling. Monday verification follows the first
+successful scheduled backup with a private immutable inventory and a separate
+verification-only worker/app hold/power cycle. Explicit legacy after-backup mode
+and already active plans retain combined behavior; manual runs do not consume slots.
 Persist phase intent/results and never reinterpret an overrun using today's date.
 
 Save USB/local reports and final SMART before reaping; only the parent may finish
@@ -767,3 +768,48 @@ Do not relax `Installer.info` or `private_file` for registrations/executables.
 Use the canonical target for native commands and refuse target changes within a
 workflow. `root` is an installer fixture root, never a CLI/environment override.
 Run `tests/test_snapraid_config_links.py`, bundled workflow, watcher and full tests.
+
+### Monthly verification on Monday
+
+Read [Monday verification](docs/media-backup.md#monthly-verification-on-the-following-monday)
+and `media_backup_verification.py`. Default monthly `weekday` is `monday`; explicit
+`after_backup` supports old combined behavior. Preserve active snapshots. A source
+backup failure must not consume verification; reserve only after successful worker
+exit/report and a matching private immutable inventory. Persist original source
+backup slot, monthly slot, due Monday and inventory session ID. Never reinterpret
+overruns with today's date, run a missed Monday late, or let manual backup consume
+an automatic slot. Retain terminal verification failure until explicit retry.
+
+Monday uses the existing coordinated USB phase with `operation=verify`, after all
+SnapRAID jobs/health. It must never sync/copy/delete/evict or query later library
+inventories. Compare only against the saved USB inventory; optional hashes use
+Thursday references. Inventories are mode-0600 host-local SQLite under private
+state, bound to UUID/session/date, and never authorize deletion. Reject changed
+post-sync inventories, malformed/missing/replaced baselines and unsafe paths.
+Private reports remain separate (`last-verify` versus `last-run`/`last-success`).
+Preserve PID/lock/SMART/thermal gates, report-before-reap-before-standby ordering,
+and source/production health before restoration. Retry/recovery must retain both
+operation and exact baseline; an uncertain worker never permits restoration.
+
+Update helper bundle definitions, syntax checks and uninstaller with the seventh
+backup sidecar. Only fixed dates, flags and report measurements may be published;
+never expose inventory IDs or paths. Upgrade both helpers outside active work.
+Run `tests/test_monthly_monday.py`, backup/power/installed/maintenance/schedule tests,
+all root checks and desktop/mobile schedule rendering checks.
+
+## Independent USB telemetry (v4.0)
+
+`media-maintenance backup-observe` runs every minute from the dedicated
+`/etc/cron.d/media-manager-usb-status`, with a private independent lock under
+`/var/lib/media-manager-usb-status`. It reads current idle configuration or the
+active frozen configuration and publishes bounded `backup_observation` telemetry
+through restricted SSH. The nonce acknowledges delivery only; no session, Docker
+inspection, job authorization or maintenance state change is permitted. The media
+agent writes `media-backup-status.json` beside its safety marker. Dashboard reads
+merge the newest telemetry without changing the marker's active flag, including
+when that marker is missing or malformed. Setup/removal acquire the observer lock.
+`live_observation` reads kernel mounts and the explicit non-waking SMART power
+query only; it never writes the worker power journal or uses fallback commands.
+The UI labels observations older than 150 seconds as last-known/unverified. All
+USB and array tiles share square dimensions; example reports are separate labeled
+disclosures, never backend state. Keep the approved navy/cyan palette.
