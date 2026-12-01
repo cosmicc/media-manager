@@ -41,24 +41,16 @@ const lastUsbDisplay = {power_state: null, mounted: null};
 let lastArraySpaceDisplay = null;
 // Each tab renews its own lease; hiding/closing it cannot stop another viewer.
 const usbViewerId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
-let usbViewerLastRenewed = 0;
-let usbViewerRequest = Promise.resolve();
+function viewerHeaders(visible = !document.hidden) {
+  return {'X-Media-Manager-Viewer': usbViewerId,
+          'X-Media-Manager-Visible': visible ? '1' : '0'};
+}
 
-function updateUsbViewing(visible = !document.hidden) {
-  if (!current?.usb_monitor?.viewer_required || !current?.csrf_token) return Promise.resolve();
-  // Keep hide/show messages ordered, including fast tab switches during a slow
-  // response. The handler only writes demand; it never waits for OMV or probes.
-  usbViewerRequest = usbViewerRequest.catch(() => {}).then(async () => {
-    const response = await fetch('api/usb-viewing', {
-      method: 'POST', cache: 'no-store', keepalive: true,
-      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': current.csrf_token},
-      body: JSON.stringify({viewer: usbViewerId, visible}),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error('USB viewer heartbeat unavailable');
-    if (visible) usbViewerLastRenewed = Date.now();
-  });
-  return usbViewerRequest.catch(() => { usbViewerLastRenewed = 0; });
+function releaseViewing() {
+  // Best effort only: disconnected tabs also expire after 45 seconds. This uses
+  // the normal read-only status path, without Origin/CSRF-dependent POSTs.
+  void fetch('api/status', {method: 'HEAD', headers: viewerHeaders(false),
+    cache: 'no-store', keepalive: true, signal: AbortSignal.timeout(5000)}).catch(() => {});
 }
 let hours = "12";
 let busy = false;
@@ -659,6 +651,14 @@ function render(data) {
       ? "First collection running…"
       : `Checked ${duration(cacheAge)} ago`;
   const notices = [];
+  const monitor = data.usb_monitor;
+  if (!document.hidden && monitor?.viewer_required) {
+    if (monitor.transport !== 'status_headers' || !monitor.viewer_accepted)
+      notices.push('Live monitoring cannot detect this visible dashboard. Check that the proxy forwards the Media Manager viewer headers and upgrade the app.');
+    else if (monitor.signal_error)
+      notices.push('Live monitoring cannot save viewer demand. Check the app state-directory permissions. Cached readings remain visible; retrying automatically.');
+  }
+
   if (data.maintenance?.active)
     notices.push("Maintenance: " + data.maintenance.detail + ". Torrent processing is suspended; qBittorrent can continue downloading.");
   if (!data.ready)
@@ -798,6 +798,7 @@ async function refresh() {
   try {
     const response = await fetch("api/status", {
       cache: "no-store",
+      headers: viewerHeaders(),
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) throw new Error("Status request failed");
@@ -807,7 +808,6 @@ async function refresh() {
     lastFetch = Date.now();
     connectionError = false;
     render(data);
-    if (!document.hidden && Date.now() - usbViewerLastRenewed >= 20000) void updateUsbViewing(true);
   } catch {
     connectionError = true;
     $("notice").hidden = false;
@@ -855,13 +855,12 @@ for (const [id, destination] of [
 render({ ready: false, poll: { healthy: false } });
 refresh();
 setInterval(() => { if (!document.hidden) void refresh(); }, 10000);
-setInterval(() => { if (!document.hidden) void updateUsbViewing(true); }, 20000);
 document.addEventListener('visibilitychange', () => {
-  void updateUsbViewing(!document.hidden);
-  if (!document.hidden) void refresh();
+  if (document.hidden) releaseViewing();
+  else void refresh();
 });
-window.addEventListener('pagehide', () => { void updateUsbViewing(false); });
-window.addEventListener('pageshow', () => { if (!document.hidden) void updateUsbViewing(true); });
+window.addEventListener('pagehide', releaseViewing);
+window.addEventListener('pageshow', () => { if (!document.hidden) void refresh(); });
 setInterval(() => {
   if (current && lastFetch) {
     const now = (current.served_at || Date.now()/1000) + (Date.now() - lastFetch)/1000;

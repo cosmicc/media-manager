@@ -985,3 +985,21 @@ compatibility testing are documented in [USB power management](docs/media-backup
 Keep power observations and the monthly verification journal during upgrades.
 Standby support requires hardware validation; migration does not spin down a busy
 or mounted disk automatically.
+
+
+### Live monitor viewer detection
+
+USB mount/power and media-array free space share the dashboard's visible-tab
+signal on normal `GET /api/status` refreshes. No separate POST heartbeat or public
+origin setting is needed for these read-only monitors. Nginx normally forwards
+`X-Media-Manager-Viewer` and `X-Media-Manager-Visible` automatically; preserve
+these if custom header filtering is configured. Keep authentication on the whole
+site and retain the backend's actual-peer IP allowlist. Do not enable CORS.
+
+With a visible tab, the status JSON should show
+`usb_monitor.viewer_accepted: true`, then `lease_ready: true` within five seconds.
+A dashboard warning identifies header rejection or state-directory write failure.
+The first fresh readings arrive on the next scheduled minute; old readings stay
+visible during failed checks. Check the OMV observer schedule and both helper
+versions if viewer registration succeeds but USB readings remain old. Archive
+POST actions still require their existing exact Origin and action-token checks.
