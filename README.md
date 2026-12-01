@@ -220,4 +220,7 @@ available before backup results exist. Upgrade both hosts with `sudo ./install.s
 
 Live monitors retain their last known readings. Old free-space data uses darker
 text; old USB power/mount readings show a small exclamation badge. Successful
-readings remain cached across restarts until a new measurement arrives.
+readings remain cached across restarts until a new measurement arrives. Visible-tab demand
+uses normal status refreshes, including behind a Host-rewriting reverse proxy.
+Viewer-header or state-storage failures appear as a dashboard warning; hardware
+checks stay asynchronous and limited to once per minute.

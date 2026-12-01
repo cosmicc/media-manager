@@ -3,6 +3,23 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.3 - 12.01.2026
+
+### Added
+
+- Dashboard warnings for rejected viewer signals or failed viewer-lease storage.
+- Regression coverage for monitoring through a real Host-rewriting Nginx proxy.
+
+### Changed
+
+- Carry visible-tab demand on normal status refreshes; publish its shared lease
+  asynchronously while retaining once-per-minute hardware checks.
+
+### Fixed
+
+- Reverse-proxy origin rejection no longer silently stops all three live monitors.
+  Archive-action origin and token protections remain enforced.
+
 ## 4.2 - 12.01.2026
 
 ### Added

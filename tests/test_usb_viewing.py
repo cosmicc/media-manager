@@ -39,6 +39,25 @@ class ViewerLeaseTests(unittest.TestCase):
         self.assertFalse((self.root / 'maintenance.json').exists())
         self.assertNotIn('a' * 32, (self.root / maintenance.USB_VIEW_LEASE_FILE).read_text())
 
+    def test_deferred_presence_has_no_io_and_reports_publication_failure(self):
+        with patch.object(maintenance, 'atomic_json', side_effect=OSError('private path')) as write:
+            self.viewers.update('a' * 32, True, persist=False)
+            write.assert_not_called()
+            self.assertTrue(self.viewers.status()['viewer_active'])
+            self.assertFalse(self.viewers.status()['lease_ready'])
+            with self.assertRaises(OSError):
+                self.viewers.publish()
+            self.assertTrue(self.viewers.status()['signal_error'])
+        self.viewers.publish()
+        self.assertTrue(self.viewers.status()['lease_ready'])
+        self.assertFalse(self.viewers.status()['signal_error'])
+        with patch.object(maintenance, 'atomic_json') as write:
+            self.viewers.publish()
+            write.assert_not_called()
+        self.viewers.update('a' * 32, False, persist=False)
+        self.viewers.publish()
+        self.assertFalse(maintenance.usb_viewers_active(self.root))
+
     def test_invalid_future_missing_and_linked_leases_fail_closed(self):
         path = self.root / maintenance.USB_VIEW_LEASE_FILE
         self.assertFalse(maintenance.usb_viewers_active(self.root))
@@ -158,6 +177,47 @@ class ViewerHTTPTests(unittest.TestCase):
             return response.status
         finally:
             connection.close()
+
+    def status_request(self, headers=None, method='GET'):
+        connection = HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+        try:
+            connection.request(method, '/api/status', headers=headers or {})
+            response = connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, 200)
+            return json.loads(body) if body else None
+        finally:
+            connection.close()
+
+    def test_status_presence_survives_proxy_host_rewrite_without_token_or_io(self):
+        headers = {'Host': '127.0.0.1:8080', 'Origin': 'https://monitor.example.invalid',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Media-Manager-Viewer': 'a' * 32,
+                   'X-Media-Manager-Visible': '1'}
+        with patch.object(maintenance, 'atomic_json', side_effect=AssertionError('HTTP write')), \
+                patch.object(power, 'live_observation', side_effect=AssertionError('HTTP probe')):
+            payload = self.status_request(headers)
+        self.assertTrue(payload['usb_monitor']['viewer_accepted'])
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.server.usb_viewers.publish()
+        self.assertTrue(maintenance.usb_viewers_active(self.root))
+        headers['X-Media-Manager-Visible'] = '0'
+        self.status_request(headers, method='HEAD')
+        self.server.usb_viewers.publish()
+        self.assertFalse(maintenance.usb_viewers_active(self.root))
+
+    def test_plain_and_cross_site_status_reads_do_not_register_viewers(self):
+        self.assertFalse(self.status_request()['usb_monitor']['viewer_accepted'])
+        for headers in (
+            {'Sec-Fetch-Site': 'cross-site', 'X-Media-Manager-Viewer': 'a' * 32,
+             'X-Media-Manager-Visible': '1'},
+            {'X-Media-Manager-Viewer': '../bad', 'X-Media-Manager-Visible': '1'},
+            {'X-Media-Manager-Viewer': 'a' * 32, 'X-Media-Manager-Visible': 'true'},
+        ):
+            result = self.status_request(headers)['usb_monitor']
+            self.assertFalse(result['viewer_accepted'])
+            self.assertEqual(result['reason'], 'request_rejected')
+        self.assertFalse(self.server.usb_viewers.status()['viewer_active'])
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_valid_heartbeat_and_hide_only_write_viewer_lease(self):
         with patch('media_backup_power.live_observation', side_effect=AssertionError('HTTP probe')):

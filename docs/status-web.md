@@ -15,7 +15,7 @@ setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#web-status-page).
 - Keep Guard polling and its SQLite logging handler on the main thread. HTTP
   reads combine cached diagnostics, current read-only bookkeeping and heartbeat.
   The archive POST route may insert a bounded archive request through its own SQLite
-  connection. A separate viewer heartbeat may write only a short-lived demand hint. HTTP threads never edit active work, poll APIs, delete files, log
+  connection. Status requests may record a short-lived viewer demand hint in memory; a background publisher persists its aggregate lease. HTTP threads never edit active work, poll APIs, delete files, log
   through the main SQLite handler or run probes. See [retirement](record-retirement.md).
 - `StatusCache` runs diagnostics in a subprocess with a 120-second limit and
   waits sixty seconds after completion. Each drive probe has a ten-second limit.
@@ -58,7 +58,7 @@ setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#web-status-page).
   (or Origin/Host when unset), per-process action token,
   JSON content type, 1-KiB body limit and record revision. No CORS grants,
   destructive actions, arbitrary files, URL credentials or third-party assets.
-  POST `/api/usb-viewing` uses the same source/origin/token/body gates and only
+  Legacy POST `/api/usb-viewing` uses the same source/origin/token/body gates and only
   records visible-tab demand; it cannot trigger a synchronous hardware request.
 - Nginx owns authentication/TLS for the entire hostname. The app checks actual
   connecting IPs/CIDRs, never proxy-provided identity or X-Forwarded-For. Defaults
@@ -395,14 +395,28 @@ backup is disabled.
 
 ## Visible-tab USB monitoring
 
-Each visible tab renews its own lease every 20 seconds; hiding/closing it releases
-only that tab. Abrupt disconnects expire after 45 seconds. Tabs do not create
+Each visible tab attaches `X-Media-Manager-Viewer` (32 lowercase hex characters)
+and `X-Media-Manager-Visible: 1` to its normal ten-second `/api/status` GET.
+Hiding/closing sends a best-effort HEAD on the same path with visibility zero,
+releasing only that tab. Ordinary status reads without these headers do not
+register a viewer. The HTTP path updates memory only; a background publisher
+writes the aggregate lease within five seconds, retrying failures. A warning in
+the page identifies missing/rejected viewer headers or state-storage failures.
+The response's `usb_monitor` fixed flags expose registration/publication health
+without IDs, filesystem paths or raw errors.
+
+This read-only demand hint does not require an action token or compare the
+browser Origin with the upstream Host, which Nginx may rewrite. The actual peer
+allowlist still applies. Non-safelisted custom headers cannot be attached by
+cross-origin browsers without preflight; the server grants no CORS access and
+rejects cross-site Fetch Metadata. Archive actions and the legacy POST heartbeat
+retain their strict Origin/token checks. Abrupt disconnects expire after 45 seconds. Tabs do not create
 additional USB queries: OMV shares one calendar-minute attempt across all viewers.
 The existing cron still makes a lightweight restricted SSH viewer check while
 idle, but it does not read backup reports, query the drive or publish updates
 without an active lease. A new viewer waits for the next scheduled minute.
 
-HTTP responses never wait for OMV. Root telemetry reads and the viewer heartbeat
+HTTP responses never wait for OMV. Root telemetry reads and viewer demand
 cannot alter maintenance holds. Recent device observations survive unrelated
 maintenance snapshot refreshes; newer actual lifecycle observations replace them.
 The compact tiles and below-tile timestamps remain unchanged.

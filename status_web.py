@@ -1,4 +1,4 @@
-"""Restricted status HTTP server with archival and USB viewer heartbeats.
+"""Restricted status HTTP server with archival and visible-viewer demand.
 
 Nginx provides TLS and authentication. A source-address allowlist restricts the
 backend independently of forwarded headers. HTTP handlers only serve packaged
@@ -39,26 +39,86 @@ class UsbViewers:
     def __init__(self, state_db: Path | None):
         self.state_db = state_db
         self.lock = threading.Lock()
+        self.publish_lock = threading.Lock()
         self.viewers: dict[str, float] = {}
+        self.revision = 0
+        self.published_revision = -1
+        self.published_until = 0
+        self.publish_failed = False
+        self.stop = threading.Event()
 
-    def update(self, viewer: str, visible: bool) -> None:
-        """Persist a short server-timed lease without touching maintenance state."""
-        from maintenance import atomic_json, USB_VIEW_LEASE_SECONDS, USB_VIEW_LEASE_FILE
+    def _prune(self, now: float) -> None:
+        """Expire disconnected tabs while holding the registry lock."""
+        active = {key: expiry for key, expiry in self.viewers.items() if expiry > now}
+        if len(active) != len(self.viewers):
+            self.revision += 1
+        self.viewers = active
+
+    def update(self, viewer: str, visible: bool, *, persist: bool = True) -> None:
+        """Record demand in memory; legacy POST callers may publish immediately."""
+        from maintenance import USB_VIEW_LEASE_SECONDS
         if self.state_db is None:
             raise OSError('Viewer status storage unavailable')
         with self.lock:
             now = time.monotonic()
-            self.viewers = {key: expiry for key, expiry in self.viewers.items() if expiry > now}
+            self._prune(now)
             if visible:
                 if viewer not in self.viewers and len(self.viewers) >= 64:
                     raise ValueError('Too many active dashboard viewers')
                 self.viewers[viewer] = now + USB_VIEW_LEASE_SECONDS
             else:
                 self.viewers.pop(viewer, None)
+            self.revision += 1
+        if persist:
+            self.publish()
+
+    def publish(self) -> None:
+        """Persist aggregate demand outside the HTTP path; never hold its lock on IO."""
+        # Serialize background and legacy POST publication so an older snapshot
+        # cannot overwrite a newer one. GET handlers never acquire this lock.
+        with self.publish_lock:
+            self._publish()
+
+    def _publish(self) -> None:
+        """Write one snapshot while holding the publication lock."""
+        from maintenance import atomic_json, USB_VIEW_LEASE_FILE
+        if self.state_db is None:
+            raise OSError('Viewer status storage unavailable')
+        with self.lock:
+            now = time.monotonic()
+            self._prune(now)
+            if self.revision == self.published_revision and not self.publish_failed:
+                return
+            revision = self.revision
             wall = time.time()
-            remaining = max(self.viewers.values(), default=now) - now
+            expires = wall + max(self.viewers.values(), default=now) - now
+        try:
             atomic_json(self.state_db.parent / USB_VIEW_LEASE_FILE,
-                        {'updated_at': wall, 'expires_at': wall + remaining}, 0o644)
+                        {'updated_at': wall, 'expires_at': expires}, 0o644)
+        except OSError:
+            with self.lock:
+                self.publish_failed = True
+            raise
+        with self.lock:
+            self.published_revision = revision
+            self.published_until = expires
+            self.publish_failed = False
+
+    def status(self) -> dict:
+        """Expose fixed health flags, never tab identifiers or private errors."""
+        with self.lock:
+            self._prune(time.monotonic())
+            return {'viewer_active': bool(self.viewers), 'signal_error': self.publish_failed,
+                    'lease_ready': not self.publish_failed and self.published_until > time.time()}
+
+    def run(self) -> None:
+        """Batch changed leases; idle registries do not generate repeated writes."""
+        while not self.stop.is_set():
+            try:
+                self.publish()
+            except OSError:
+                pass  # status() reports the failure; retry does not affect jobs.
+            self.stop.wait(5)
 
 
 def canonical_origin(value: str, *, allow_root_path: bool = False) -> str:
@@ -286,6 +346,7 @@ class StatusServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         """Stop the independent capacity scheduler when this listener closes."""
         self.media_array_space.stop.set()
+        self.usb_viewers.stop.set()
         super().server_close()
 
     def process_request(self, request, client_address) -> None:
@@ -356,9 +417,29 @@ class StatusHandler(BaseHTTPRequestHandler):
             return
         route = urlsplit(self.path).path
         if route == "/api/status":
+            # This is a non-destructive presence hint, not an authorized action.
+            # Browsers cannot attach this custom header cross-origin without a
+            # CORS preflight (which we do not grant). Do not compare proxy Host.
+            viewer = self.headers.get('X-Media-Manager-Viewer', '')
+            visible = self.headers.get('X-Media-Manager-Visible', '')
+            requested = bool(viewer)
+            accepted = False
+            reason = None
+            if requested:
+                if (not re.fullmatch(r'[0-9a-f]{32}', viewer) or visible not in ('0', '1')
+                        or self.headers.get('Sec-Fetch-Site', '') not in ('', 'same-origin', 'none')):
+                    reason = 'request_rejected'
+                else:
+                    try:
+                        self.server.usb_viewers.update(viewer, visible == '1', persist=False)
+                        accepted = True
+                    except (OSError, ValueError):
+                        reason = 'viewer_unavailable'
             payload = self.server.cache.read()
             payload["csrf_token"] = self.server.csrf_token
-            payload['usb_monitor'] = {'viewer_required': True, 'heartbeat_seconds': 20}
+            payload['usb_monitor'] = dict(self.server.usb_viewers.status(),
+                viewer_required=True, transport='status_headers', viewer_requested=requested,
+                viewer_accepted=accepted, reason=reason)
             payload['media_array_space'] = self.server.media_array_space.read()
             space = payload['media_array_space']
             if space.get('ok'):
@@ -485,5 +566,6 @@ def start_status_server() -> StatusServer | None:
                           public_origin=settings.public_origin)
     threading.Thread(target=server.serve_forever, name="status-http", daemon=True).start()
     threading.Thread(target=cache.run, name="status-collector", daemon=True).start()
+    threading.Thread(target=server.usb_viewers.run, name='viewer-signal', daemon=True).start()
     threading.Thread(target=server.media_array_space.run, name='media-array-space', daemon=True).start()
     return server

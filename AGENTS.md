@@ -822,11 +822,18 @@ the tiles, and long drive labels retain their full text in a title attribute. Al
 USB and array tiles share compact two-row dimensions; example reports are separate labeled
 disclosures, never backend state. Keep the approved navy/cyan palette.
 
-Visible dashboard tabs POST `/api/usb-viewing` with the existing source-IP, exact
-Origin and CSRF-token checks. The handler only writes an aggregate 45-second
-lease; it never calls SSH, hardware probes or maintenance controls. Keep at most
-64 opaque per-tab IDs in memory, renew every 20 seconds, release on hide/pagehide,
-and expire missing heartbeats automatically. The restricted root `backup_interest`
+Visible dashboard tabs attach bounded `X-Media-Manager-Viewer` and
+`X-Media-Manager-Visible` headers to normal `/api/status` GET refreshes every ten
+seconds. Hide/pagehide sends a best-effort HEAD with visibility zero; missing tabs
+expire after 45 seconds. Keep at most 64 opaque IDs in memory. Actual peer-IP
+checks still apply; custom headers plus no CORS grants and Fetch Metadata checks
+protect this telemetry-only demand hint without relying on a proxy-rewritten Host.
+GET/HEAD handlers update memory only; a background publisher batches the aggregate
+lease every five seconds and exposes fixed health flags for UI diagnostics.
+Never query devices or SSH in HTTP handlers. Keep legacy `/api/usb-viewing` POST
+and archive POST origin/token checks strict. Test real Host-rewriting Nginx where
+available (`tests/test_status_proxy.py`) and visible/hidden multi-tab browser flows.
+The restricted root `backup_interest`
 verb only reads the bounded nofollow aggregate hint; invalid/missing/expired data
 means no query. OMV records one attempt per calendar minute under its existing
 observer lock. Preserve that root-only last-attempt.json across upgrades.
