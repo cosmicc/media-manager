@@ -5,7 +5,7 @@ This is the root-level coding-agent guide for Codex and maintainers. Read alongs
 ## Name and release compatibility
 
 The product, GitHub repository, Docker project/service/container/image, logger and
-HTTP identity are `media-manager`. Preserve existing storage/configuration/helper
+HTTP identity are `media-manager`. Preserve existing storage/configuration/sidecar
 filenames, Python module imports and quarantine names; these are compatibility
 contracts, not branding. The old container name and generated markers may appear
 only in migration/compatibility code and tests. Read [rename upgrades](docs/rename-upgrade.md)
@@ -42,7 +42,7 @@ thermal gates; `media_backup_common.py` owns shared primitives/private audit;
 `media_backup_power.py` owns the OMV-only wake/mount/standby lifecycle; read
 [power workflow](docs/media-backup-power.md) before changing it. These are one
 root-owned helper bundle on both hosts; only OMV executes backup/SMART operations.
-The extensionless installed `torrent-guard-maintenance` entry point registers
+The extensionless installed `media-maintenance` entry point registers
 its running module as `maintenance` before importing sidecars. Preserve this
 canonical alias for lazy backup imports; do not install a second coordinator copy.
 Test actual backup commands outside the checkout with an isolated Python import
@@ -709,3 +709,21 @@ measurements/baselines when no sample was taken; cache unsupported capabilities,
 warn once per changed monitoring incident and keep browser reads hardware-free.
 The master OMV installer may install missing disk utilities; it never probes power
 or automatically spins down during install/migration. Legacy installers stay strict.
+
+### v3.7 host CLI and dashboard
+
+The canonical installed command is `/usr/local/sbin/media-maintenance`. Master
+setup validates the legacy root-owned executable, installs the new complete bundle,
+migrates exact managed forced-SSH/sudo, OMV tick and monitor cron references, then
+removes the old executable only after successful local setup. Preserve config,
+keys, state and lock paths. Refuse unrecognized files, custom schedules and duplicate
+coordinators. Legacy verify-only installers direct old deployments to master setup.
+Process/uninstall checks recognize both command names. Upgrade media first then OMV
+outside maintenance. See [CLI upgrade](docs/rename-upgrade.md#v37-maintenance-command).
+
+Scheduled tasks is a native closed-by-default disclosure; refresh preserves its
+state. The USB SMART tile uses the newest cached report measurement, including
+independent health checks, never power-state timestamps or a new probe. A newer
+failed/unavailable reading cannot fall back to an older Good. Keep Unknown neutral,
+show observation time, and reuse array tints. Hide unavailable percentage and ETA
+fields; retain measured zero. Validate browser interactions and host migration tests.

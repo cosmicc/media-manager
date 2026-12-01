@@ -10,9 +10,8 @@ monthly size/timestamp verification after the first Thursday backup.
 Keep your existing checkout directory, `.env`, state bind, SQLite journals, logs,
 SSH keys, registrations, SMART history and maintenance configuration. Their
 existing filenames and paths intentionally remain unchanged, including
-`/config/torrent-guard`, `/state/torrent-guard.sqlite3` and the installed
-`/usr/local/sbin/torrent-guard-maintenance` helper. Do not rename or delete these
-files, create a second state directory, or run `docker compose down -v`.
+`/config/torrent-guard`, `/state/torrent-guard.sqlite3` and helper sidecar names. The CLI changes in v3.7 as described below.
+Do not rename or delete these storage/configuration files, create a second state directory, or run `docker compose down -v`.
 
 Outside active maintenance, update the existing checkout on each host:
 
@@ -62,3 +61,26 @@ OMV upgrades rebrand only the exact known cron/guarded-adapter blocks; changed
 operator scripts are preserved for review. Existing restricted SSH commands and
 helper paths continue working. Upgrade both hosts before enabling the new backup
 phase; follow [backup setup](media-backup.md) and [USB compatibility testing](media-backup-power.md).
+
+## v3.7 maintenance command
+
+Run `sudo ./install.sh` in the existing checkout on the media host first, then
+on OMV, outside active maintenance and USB health checks. The canonical command
+becomes `sudo media-maintenance status` (or its other existing subcommands).
+
+The master installer installs the new helper bundle before changing recognized
+restricted SSH/sudo references. OMV setup updates its existing native coordinator
+job in place and the two exact app-owned monitor cron files. After successful
+local migration it removes `/usr/local/sbin/torrent-guard-maintenance`; no alias
+is retained. Mixed-version hosts remain usable during the media-first upgrade:
+OMV sends the same restricted protocol verbs, and the media host's forced command
+selects its local executable. No SSH service restart or key rotation is needed.
+
+All existing `/etc/torrent-guard-maintenance*.json` configuration files, key paths,
+journals, registrations, history and locks retain their names and contents.
+Update personal scripts and other unmanaged automation to `media-maintenance`.
+Unexpected helper files, modified monitor cron, custom coordinator commands and
+duplicate jobs require review. Failed setup retains the legacy executable; rerun
+after resolving the reported problem. Legacy verify-only installers cannot perform
+this migration. No backup is enabled, migration performed or storage operation
+started by the command rename.

@@ -138,14 +138,14 @@ survival or certify file contents.
 On OMV, inspect the private state without running work:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance status
+sudo /usr/local/sbin/media-maintenance status
 ```
 
 Fix the underlying problem and verify no SnapRAID/guarded jobs remain running.
 Then explicitly authorize recovery:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance retry --confirm-jobs-stopped
+sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped
 ```
 
 A blocked pre-sync attempt reruns the gate. A SMART hold after completed jobs
@@ -170,7 +170,7 @@ rather than becoming healthy evidence. A failed-read timeout kills its read-only
 process group; ordinary authorized sync/scrub jobs retain their original run-to-
 completion/review behavior.
 
-The installed `/usr/local/sbin/torrent-guard-maintenance` and adjacent
+The installed `/usr/local/sbin/media-maintenance` and adjacent
 `torrent_guard_array.py` form one helper bundle. Upgrade both hosts through the
 master installers. Existing active sessions keep their saved plan; these new
 checks begin in the first new session after upgrade. Uninstall removes recognized

@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v3.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v3.7** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -25,8 +25,9 @@ grace interval has elapsed (15 minutes by default).
   A status page runs in the same container behind your authenticated Nginx proxy.
   Its SnapRAID card shows last sync/scrub outcomes, durations, scrub coverage,
   the last pre-sync scan and per-drive scheduled SMART health.
-  A Scheduled tasks card shows configured Eastern timings and scrub mode; USB
-  power status shows its cached active/standby state and mount status.
+  A collapsed Scheduled tasks card shows configured Eastern timings and scrub mode; USB
+  power status shows its cached active/standby state and mount status. A USB drive
+  tile shows its latest cached SMART health using the array drive colors.
   Drive access combines folders on the same observed filesystem; warning/error
   details expand individually. Recent decisions show five per page for 30 days.
   See [dashboard observations and upgrades](docs/status-web.md#snapraid-dashboard-v33).
@@ -47,7 +48,8 @@ grace interval has elapsed (15 minutes by default).
   Pre-sync array/diff checks block suspicious changes;
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
   readings. See [array protection and SMART](docs/array-safety.md). See [notification setup](docs/maintenance.md#pushover-notifications).
-  [One installer on each host](INSTALL.md) handles setup, upgrades, restricted
+  [One installer on each host](INSTALL.md) handles setup, upgrades, the
+  `media-maintenance` command, restricted
   key enrollment and OMV scheduling without changing normal SSH access.
 - Optional [weekly USB media backup](docs/media-backup.md) runs on OMV each
   Thursday after that session's SnapRAID jobs, keeping Sonarr/Radarr stopped.

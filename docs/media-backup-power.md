@@ -168,9 +168,9 @@ After migration, confirm the persistent alias and explicit type, review the
 existing OMV fstab entry and perform the following **explicit** compatibility test:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-power-status
-sudo /usr/local/sbin/torrent-guard-maintenance backup-unmount
-sudo /usr/local/sbin/torrent-guard-maintenance backup-power-test --confirm
+sudo /usr/local/sbin/media-maintenance backup-power-status
+sudo /usr/local/sbin/media-maintenance backup-unmount
+sudo /usr/local/sbin/media-maintenance backup-power-test --confirm
 ```
 
 The test requires the disk already unmounted, refuses active maintenance/backup/
@@ -188,15 +188,15 @@ manual SMART is serialized with backup monitoring. Daily checks defer to an
 active backup/verification monitor.
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-power-status
-sudo /usr/local/sbin/torrent-guard-maintenance backup-wake
-sudo /usr/local/sbin/torrent-guard-maintenance backup-mount
-sudo /usr/local/sbin/torrent-guard-maintenance backup-unmount
-sudo /usr/local/sbin/torrent-guard-maintenance backup-standby
-sudo /usr/local/sbin/torrent-guard-maintenance backup-health-no-wake
-sudo /usr/local/sbin/torrent-guard-maintenance backup-health --allow-wake
-sudo /usr/local/sbin/torrent-guard-maintenance backup-verify
-sudo /usr/local/sbin/torrent-guard-maintenance backup-verify --full
+sudo /usr/local/sbin/media-maintenance backup-power-status
+sudo /usr/local/sbin/media-maintenance backup-wake
+sudo /usr/local/sbin/media-maintenance backup-mount
+sudo /usr/local/sbin/media-maintenance backup-unmount
+sudo /usr/local/sbin/media-maintenance backup-standby
+sudo /usr/local/sbin/media-maintenance backup-health-no-wake
+sudo /usr/local/sbin/media-maintenance backup-health --allow-wake
+sudo /usr/local/sbin/media-maintenance backup-verify
+sudo /usr/local/sbin/media-maintenance backup-verify --full
 ```
 
 Manual verification uses the managed wake/mount/SMART/verify/report/unmount/standby

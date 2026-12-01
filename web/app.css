@@ -750,3 +750,6 @@ footer {
   .schedule-table tbody th:first-child, .schedule-table tbody td { display: block; width: auto; padding: 0; border: 0; }
   .schedule-table tbody td { margin-top: 5px; }
 }
+
+/* Keep the single USB tile the same size as an array drive tile. */
+#usb-smart-drives { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); margin-bottom: 16px; }

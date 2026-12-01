@@ -237,8 +237,8 @@ Job result timestamps mean observed results, not reconstructed completion dates.
 The last scan's numeric diff counts describe **the pre-sync observation**, not
 current pending changes. Scrub coverage uses the existing healthy status parser;
 a failed new reading displays unavailable, without changing catch-up policy.
-The helpers have no reliable live scan counter, job percentage or ETA: display
-unavailable rather than infer them from historical timings. The active phase is
+The helpers have no reliable live scan counter, job percentage or ETA: omit
+these unavailable fields rather than infer them from historical timings. The active phase is
 published before execution, and final/failure observations at the end of a tick.
 
 The last scheduled SMART check supplies logical array drive labels and classified
@@ -337,3 +337,25 @@ has stayed in that state. Requests and refreshes cannot wake/query the device.
 Keep physical unknown/disconnected states distinct from verified standby, and
 continue showing power failure details. Routine Pushover completion messages
 omit USB shutdown commentary while existing failure reporting remains.
+
+## v3.7 disclosures and USB health
+
+Scheduled tasks uses a native `details` disclosure, closed on initial load, with
+its configured/stale status visible in the card header. Refresh updates its rows
+without replacing the disclosure or changing the operator's open state.
+
+The backup card adds one USB tile using the array SMART Good/Warning/Bad colors.
+Select the newest timestamped cached health report from active progress, independent
+health, last attempt or last success. Never substitute a power-record timestamp.
+Failed SMART or a failed health monitor with an otherwise passed measurement is
+Bad; passed measurements with nonzero historical counters or warning temperature
+are Warning; other passed measurements are Good. Pending/uncorrectable sectors
+are Bad even on older reports without the monitor failure flag. Missing/disabled/
+unavailable measurements remain neutral Unknown, never fall back to an older Good.
+Show the report/sample observation time explicitly; cached health is not live.
+
+Hide missing scrub/backup coverage percentages and missing/inactive ETA entirely.
+Keep real zero percentages/ETA and available transfer progress. No probe, public
+payload field, job policy or privilege is added. Browser-check all four USB states,
+newer independent/failed readings, collapsed/keyboard/refresh behavior and responsive
+layout with fixture data only.

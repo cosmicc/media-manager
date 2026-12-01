@@ -3,6 +3,27 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.7 - 12.01.2026
+
+### Added
+
+- USB drive tile showing the latest cached SMART result with green, yellow or red
+  health tint and its observation time; missing readings remain neutral Unknown.
+
+### Changed
+
+- Scheduled tasks starts collapsed and expands like Download Removal Rules.
+- Rename the host CLI to `media-maintenance`. The master installers migrate
+  recognized SSH/sudo, native OMV coordinator and monitor cron references, then
+  remove the old executable. Configuration, keys, journals and locks retain their paths.
+
+### Fixed
+
+- Omit unavailable coverage percentages, live progress and ETA from the dashboard
+  instead of displaying unavailable placeholders. Available zero values remain visible.
+- Refuse unrelated legacy executables, modified cron jobs and ambiguous native
+  coordinator jobs during command migration; retain the old helper on incomplete setup.
+
 ## 3.6 - 12.01.2026
 
 ### Added

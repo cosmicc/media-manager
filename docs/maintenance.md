@@ -56,7 +56,7 @@ For array maintenance such as mergerfs rebalancing, disable **media-manager
 coordinated SnapRAID maintenance** in OMV Scheduled Jobs and apply the change.
 This prevents future coordinator launches; it does not stop an already running
 job. Before touching the array, confirm the coordinator is inactive with
-`sudo /usr/local/sbin/torrent-guard-maintenance status` and verify no sync/scrub
+`sudo /usr/local/sbin/media-maintenance status` and verify no sync/scrub
 or guarded job is running. Let active maintenance finish; preserve both journals.
 Leave the old direct guarded-script jobs disabled. Re-enable only the coordinator
 when ready; during 02:00–06:00 Eastern it may catch up immediately. The master
@@ -318,7 +318,7 @@ completed sessions are not reopened to add or repeat work. Keep both journals.
 On **OMV**, inspect journal/job logs without executing work:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance status
+sudo /usr/local/sbin/media-maintenance status
 ```
 
 Nonzero jobs, lost SSH connectivity, ambiguous/replaced containers and interrupted
@@ -345,7 +345,7 @@ process remains running** using `pgrep -af 'snapraid|snapraid-guarded'`. Only th
 authorize a failed/interrupted-job retry:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance retry --confirm-jobs-stopped
+sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped
 ```
 
 The next tick retries only failed/interrupted phases; completed jobs remain

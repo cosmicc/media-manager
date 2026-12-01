@@ -81,6 +81,11 @@ OMV setup also refuses an active USB backup or independent SMART check. A busy
 lock error identifies its path; wait for that operation to finish and rerun.
 Never delete lock files to force an installation.
 
+Version 3.7 replaces the host CLI with `media-maintenance` and migrates its
+managed SSH/sudo and scheduled commands. The old executable is removed only
+after successful local setup. Update any personal scripts to the new command.
+Existing configuration, journal, key and lock filenames remain unchanged.
+
 Afterward, check your existing status page. A fresh installation needs its
 [authenticated Nginx proxy](INSTALL_SUPPLEMENT.md#web-status-page) configured once
 if you want browser access. If you chose dry run, enable real cleanup when ready

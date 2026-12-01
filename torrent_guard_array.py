@@ -27,7 +27,7 @@ WATCH_CRON = '/etc/cron.d/torrent-guard-array-watch'
 WATCH_DIRECTORY = Path('/var/lib/torrent-guard-array-watch')
 WATCH_SCHEDULE = ('# media-manager independent array accessibility monitor\n'
                   'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
-                  '* * * * * root /usr/local/sbin/torrent-guard-maintenance watch-array\n')
+                  '* * * * * root /usr/local/sbin/media-maintenance watch-array\n')
 
 
 class ArrayCheckError(RuntimeError):

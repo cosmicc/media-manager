@@ -22,7 +22,7 @@ from media_backup_common import BackupError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_adapter import install_guarded_adapter
-from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, FORCED, HELPER, SOURCE, USER, Installer, InstallError, public_key
+from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
 from scripts.maintenance_uninstall import Uninstaller
 
 
@@ -72,8 +72,11 @@ class UpgradeInstaller(Installer):
             self.file(path, desired, 0o644)
             return
         details = self.info(path)
-        legacy = content.replace('media-manager', 'Torrent Guard').encode()
-        if path.read_bytes() != legacy:
+        legacy = path.read_bytes()
+        recognized = {value.replace(HELPER, helper).encode()
+                      for value in (content, content.replace('media-manager', 'Torrent Guard'))
+                      for helper in (HELPER, LEGACY_HELPER)}
+        if legacy not in recognized:
             raise InstallError('Existing cron file differs; preserve it for review')
         descriptor, temporary = tempfile.mkstemp(prefix='.mm-cron-', dir=path.parent)
         try:
@@ -96,6 +99,17 @@ class UpgradeInstaller(Installer):
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (HELPER, SOURCE, 0o755, {"Coordinator", "read_maintenance"}))
+        legacy = self.paths.path(LEGACY_HELPER)
+        if self.existing(legacy):
+            self.info(legacy)
+            try:
+                names = {node.name for node in ast.parse(legacy.read_bytes()).body
+                         if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+            except (ValueError, SyntaxError) as error:
+                raise InstallError("Legacy helper is unrecognized; preserved for review") from error
+            if not {"Coordinator", "read_maintenance"}.issubset(names):
+                raise InstallError("Legacy helper is unrelated; preserved for review")
+            self.legacy_helper_bytes = legacy.read_bytes()
         for target, source, mode, required in bundle:
             path = self.paths.path(target)
             self.directory(path.parent)
@@ -130,8 +144,25 @@ class UpgradeInstaller(Installer):
             finally:
                 Path(temporary).unlink(missing_ok=True)
 
+    def retire_legacy_helper(self) -> None:
+        """Remove the verified old executable only after managed references migrate."""
+        legacy = self.paths.path(LEGACY_HELPER)
+        if not self.existing(legacy):
+            return
+        self.info(legacy)
+        if legacy.read_bytes() != getattr(self, "legacy_helper_bytes", None):
+            raise InstallError("Legacy helper changed during setup; preserved for review")
+        # Unmanaged cron references need deliberate operator review, not deletion.
+        checks = Uninstaller(self.paths)
+        for path in checks.schedules():
+            if LEGACY_HELPER.encode() in checks.contents(path):
+                raise InstallError("Legacy maintenance cron reference remains; review " + str(path))
+        legacy.unlink()
+        self.output("Replaced torrent-guard-maintenance with media-maintenance")
+
     def docker(self, supplied_key: str | None, state_dir: str | None, *, prepare_key: bool = False) -> None:
-        """Migrate only the known service home from documented manual installs."""
+        """Install the new command before migrating recognized SSH/sudo references."""
+        self.helper()
         try:
             account = pwd.getpwnam(USER)
         except KeyError:
@@ -156,6 +187,18 @@ class UpgradeInstaller(Installer):
                 if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, account.pw_uid):
                     raise InstallError("Unexpected dedicated key file; preserved for review")
                 lines = [line for line in authorized.read_text().splitlines() if line.strip() and not line.startswith("#")]
+                legacy_forced = FORCED.replace(HELPER, LEGACY_HELPER)
+                if len(lines) == 1 and legacy_forced in lines[0]:
+                    line = lines[0]
+                    prefix, remainder = line.split(legacy_forced, 1)
+                    if prefix and not re.fullmatch(r'from="[A-Za-z0-9_.:/,!*?\[\]-]+",', prefix):
+                        raise InstallError("Unexpected legacy SSH restrictions; preserved for review")
+                    key = public_key(remainder)
+                    if supplied_key is not None and public_key(supplied_key) != key:
+                        raise InstallError("Supplied OMV key differs; legacy key preserved")
+                    from scripts.app_install import save_env
+                    previous = authorized.read_text()
+                    save_env(authorized, previous.replace(legacy_forced, FORCED), previous, (0, 0))
                 if len(lines) == 1 and lines[0].startswith("ssh-ed25519 "):
                     content = FORCED + public_key(lines[0]) + "\n"
                     # A bare key from a partial manual install is the same
@@ -164,7 +207,23 @@ class UpgradeInstaller(Installer):
                     save_env(authorized, content, authorized.read_text(), (0, 0))
                 os.chown(authorized, 0, 0)
                 os.chmod(authorized, 0o644)
+        sudo_file = self.paths.path("/etc/sudoers.d/torrent-guard-maintenance")
+        if self.existing(sudo_file):
+            self.info(sudo_file)
+            previous = sudo_file.read_text()
+            rules = [" ".join(line.split()) for line in previous.splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+            legacy_rule = SUDO_RULE.replace(HELPER, LEGACY_HELPER)
+            if rules == [" ".join(legacy_rule.split())]:
+                with tempfile.TemporaryDirectory(prefix="mm-sudo-") as directory:
+                    candidate = Path(directory) / "rule"
+                    candidate.write_text(SUDO_RULE)
+                    self.run(["visudo", "-cf", str(candidate)])
+                from scripts.app_install import save_env
+                save_env(sudo_file, previous.replace(LEGACY_HELPER, HELPER), previous, (0, 0))
+                os.chmod(sudo_file, 0o440)
         super().docker(supplied_key, state_dir, prepare_key=prepare_key)
+        self.retire_legacy_helper()
 
     def account(self) -> bool:
         """Keep password login disabled while fixing a known non-PAM ! lock."""
@@ -260,16 +319,16 @@ def configure_omv_schedule(installer: Installer, execute=run) -> None:
     coordinated, direct = [], []
     for job in jobs:
         command = job["command"].strip()
-        if not any(program in command for program in (HELPER, "snapraid-guarded-sync", "snapraid-guarded-scrub")):
+        if not any(program in command for program in (HELPER, LEGACY_HELPER, "snapraid-guarded-sync", "snapraid-guarded-scrub")):
             continue
         tokens = shlex.split(command)
         while tokens and tokens[0].startswith("PATH="):
             tokens.pop(0)
-        if tokens == [HELPER, "tick"]:
+        if tokens in ([HELPER, "tick"], [LEGACY_HELPER, "tick"]):
             coordinated.append(job)
         elif command in ("/usr/local/sbin/snapraid-guarded-sync", "/usr/local/sbin/snapraid-guarded-scrub"):
             direct.append(job)
-        elif any(Path(token).name in ("snapraid-guarded-sync", "snapraid-guarded-scrub") for token in tokens):
+        elif any(Path(token).name in ("snapraid-guarded-sync", "snapraid-guarded-scrub", "media-maintenance", "torrent-guard-maintenance") for token in tokens):
             raise InstallError("A guarded SnapRAID job has custom arguments/wrapping; review it in the supplement before automatic replacement")
     if len(coordinated) > 1:
         raise InstallError("Duplicate coordinator jobs exist; review the duplicates before upgrading")
@@ -446,6 +505,7 @@ def install_omv(installer: UpgradeInstaller, execute=run) -> None:
     from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
     installer.schedule(HEALTH_CRON, HEALTH_SCHEDULE)
     configure_omv_schedule(installer, execute)
+    installer.retire_legacy_helper()
     installer.output("OMV installation/upgrade complete. No manual key copying or return installer pass is needed.")
 
 

@@ -12,7 +12,7 @@ OpenSSH server and Docker CLI on the Docker host, and root administration.
 Copy the release's `maintenance.py` to each server, then install it on **both**:
 
 ```bash
-sudo install -o root -g root -m 0755 maintenance.py /usr/local/sbin/torrent-guard-maintenance
+sudo install -o root -g root -m 0755 maintenance.py /usr/local/sbin/media-maintenance
 ```
 
 On **OMV**:
@@ -45,7 +45,7 @@ Add the OMV public key with this prefix on the **same line** (replace the key
 placeholder with the actual `ssh-ed25519 ...` public key):
 
 ```text
-restrict,command="/usr/bin/sudo -n /usr/local/sbin/torrent-guard-maintenance agent \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 REPLACE_WITH_OMV_PUBLIC_KEY
+restrict,command="/usr/bin/sudo -n /usr/local/sbin/media-maintenance agent \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 REPLACE_WITH_OMV_PUBLIC_KEY
 ```
 
 The backslash-escaped quotes are part of the authorized_keys syntax. The forced
@@ -64,7 +64,7 @@ sudo visudo -f /etc/sudoers.d/torrent-guard-maintenance
 Add this single sudo rule, then validate it with `sudo visudo -cf /etc/sudoers.d/torrent-guard-maintenance`:
 
 ```text
-guard-maintenance ALL=(root) NOPASSWD: /usr/local/sbin/torrent-guard-maintenance agent *
+guard-maintenance ALL=(root) NOPASSWD: /usr/local/sbin/media-maintenance agent *
 ```
 
 Do not grant this account a general shell key, password login, Docker group
