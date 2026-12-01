@@ -5,9 +5,16 @@ stay consistent. Guidance must never include a user's credentials or an
 unverified network-scanned fingerprint as an answer to copy.
 """
 from collections.abc import Callable
+import sys
 
 
 PROMPT_HELP = {
+    "INSTALL_HOST_ROLE": (
+        "Choose the server you are currently logged into. Run hostname here to check its name. "
+        "Enter 1 for the media Docker host running Sonarr/Radarr, or 2 for the OpenMediaVault "
+        "server running SnapRAID. There is no default: this selects which host's installation "
+        "or upgrade runs. Upgrade the media host first, then OMV, outside active maintenance."
+    ),
     "SNAPRAID_CONFIG": (
         "On OMV, inspect your existing /usr/local/sbin/snapraid-guarded-sync script for the "
         "SnapRAID -c/--conf configuration path. OMV commonly keeps array configuration files "
@@ -146,3 +153,41 @@ def ask_with_help(
     """Explain the input source before reading; never print the supplied answer."""
     output("\n" + PROMPT_HELP[setting])
     return read(prompt)
+
+
+def choose_install_role(
+    *, read: Callable[[str], str], output: Callable[[str], object]
+) -> str:
+    """Require an explicit numbered host choice when hostname routing is unknown."""
+    output("Hostname is unavailable or not recognized. Which host is this?")
+    while True:
+        output("1. media\n2. omv")
+        choice = ask_with_help("INSTALL_HOST_ROLE", "Select 1 or 2: ", read=read, output=output).strip()
+        if choice in ("1", "2"):
+            return {"1": "media", "2": "omv"}[choice]
+        output("Invalid selection. Enter 1 for media or 2 for OMV.")
+
+
+def role_prompt_main() -> int:
+    """Keep guidance on stderr and emit only the validated role for install.sh."""
+    def output(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    def read(prompt: str) -> str:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        return input()
+
+    try:
+        role = choose_install_role(read=read, output=output)
+    except EOFError:
+        output("Host selection cancelled; installer not started.")
+        return 1
+    except KeyboardInterrupt:
+        output("Host selection cancelled; installer not started.")
+        return 130
+    print(role)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(role_prompt_main())
