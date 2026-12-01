@@ -58,14 +58,15 @@ def monthly_configuration(raw: dict | None) -> dict:
     """Validate the monthly policy; schedule follows the first weekly slot."""
     raw = {} if raw is None else raw
     require(
-        isinstance(raw, dict) and not set(raw) - {"enabled", "full_checksums"},
+        isinstance(raw, dict) and not set(raw) - {"enabled", "full_checksums", "weekday"},
         "Invalid monthly_verification settings",
     )
-    settings = {"enabled": True, "full_checksums": False, **raw}
+    settings = {"enabled": True, "full_checksums": False, "weekday": "monday", **raw}
     require(
-        all(type(value) is bool for value in settings.values()),
+        all(type(settings[key]) is bool for key in ("enabled", "full_checksums")),
         "Monthly verification settings must be boolean",
     )
+    require(settings["weekday"] in ("monday", "after_backup"), "Invalid monthly verification weekday")
     return settings
 
 
@@ -73,7 +74,7 @@ def monthly_plan(config: dict, session_date: datetime, history: dict) -> dict | 
     """Freeze a single monthly slot from the original first-week backup date."""
     settings = config.get("monthly_verification", {"enabled": False})
     slot = session_date.strftime("%Y-%m")
-    if settings.get("enabled") and session_date.day <= 7 and slot not in history:
+    if settings.get("enabled") and settings.get("weekday", "after_backup") == "after_backup" and session_date.day <= 7 and slot not in history:
         return {
             "slot": slot,
             "status": "pending",
@@ -101,9 +102,13 @@ def configuration(raw: dict | None) -> dict:
     require(not set(raw) - set(defaults), "Unknown media_backup configuration setting")
     config = dict(defaults, **raw)
     config["power_management"] = power_configuration(raw.get("power_management"))
-    config["monthly_verification"] = monthly_configuration(
-        raw.get("monthly_verification")
-    )
+    config["monthly_verification"] = monthly_configuration(raw.get("monthly_verification"))
+    if config["weekday"] == "monday":
+        if "weekday" not in (raw.get("monthly_verification") or {}):
+            # Preserve existing Monday-backup installations' single-cycle policy.
+            config["monthly_verification"]["weekday"] = "after_backup"
+        require(config["monthly_verification"]["weekday"] == "after_backup",
+                "Monday backups require monthly weekday after_backup to avoid overlapping inventories")
     for key in (
         "enabled",
         "daily_health_enabled",
@@ -518,6 +523,34 @@ def record_failed_attempt(session: str, code: str, operation: str = "backup") ->
     return report
 
 
+def reserve_monthly_verification(coordinator, report: dict) -> None:
+    """Reserve Monday only from a successful scheduled backup with a saved inventory."""
+    from media_backup_verification import manifest_path, validate_plan
+    candidate = coordinator.state.get('verification_candidate')
+    if not candidate or report.get('status') != 'complete' or coordinator.state.get('operation') == 'verify':
+        return
+    try:
+        validate_plan(candidate)
+        require(candidate['manifest_id'] == coordinator.state['session']
+                and candidate['source_backup_slot'] == coordinator.state.get('backup_weekly_slot'),
+                'Monthly inventory is not bound to this scheduled backup')
+        require((report.get('verification_manifest') or {}).get('manifest_id') == candidate['manifest_id'],
+                'Successful backup did not provide its saved inventory')
+        path = manifest_path(STATE, candidate)
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
+                'Completed backup inventory is missing or unsafe')
+        slot = candidate['slot']
+        if slot not in coordinator.state['verification_history']:
+            coordinator.state['verification_plans'][slot] = dict(candidate)
+            coordinator.state['verification_history'][slot] = 'pending'
+            atomic_json(STATE / 'monthly-verification.json', candidate)
+    except (BackupError, OSError, ValueError, KeyError, TypeError) as error:
+        LOG.warning('Monthly verification could not be reserved: %s', error)
+        coordinator.notify('verification_inventory_missing', 'Monthly verification not scheduled',
+                           'The completed backup inventory could not be validated. Thursday backup result is preserved; inspect OMV reports.', priority=1)
+
+
 def run_worker(
     config: dict,
     session: str,
@@ -527,6 +560,7 @@ def run_worker(
     operation: str = "backup",
     full: bool = False,
     monthly_verification: dict | None = None,
+    verification_candidate: dict | None = None,
 ) -> int:
     """Execute the mirror in the coordinated worker; always save failure evidence."""
     from media_backup_common import configure_logging, notification_context
@@ -545,6 +579,7 @@ def run_worker(
     error = ""
     code = None
     verification = dict(monthly_verification) if monthly_verification else None
+    captured_inventory = None
     try:
         from media_backup_power import prepare
 
@@ -565,9 +600,21 @@ def run_worker(
             + health.smart_text(monitor.latest),
         )
         if operation == "verify":
-            mirror.verify(full)
+            runtime.activity = "verify"
+            if verification and verification.get("manifest_id"):
+                from media_backup_verification import verify_manifest
+                verification.update(status="running", started_at=time.time(), session=session)
+                atomic_json(STATE / "monthly-verification.json", verification)
+                verify_manifest(mirror, verification, STATE)
+                verification.update(status="complete", finished_at=time.time())
+                atomic_json(STATE / "monthly-verification.json", verification)
+            else:
+                mirror.verify(full)
         else:
             mirror.sync()
+            if verification_candidate:
+                from media_backup_verification import capture_manifest
+                captured_inventory = capture_manifest(mirror, verification_candidate, STATE)
             if verification:
                 verification.update(
                     status="running", started_at=time.time(), session=session
@@ -634,6 +681,7 @@ def run_worker(
             "error": error,
             "failure_code": code,
             "monthly_verification": verification,
+            "verification_manifest": captured_inventory,
             "finished_at": time.time(),
             "elapsed_seconds": int(time.monotonic() - started),
             "counts": dict(mirror.stats) if mirror else {},
@@ -795,6 +843,8 @@ def supervise(coordinator, *, operation="backup", full=False) -> dict:
                         if coordinator.state.get("monthly_verification")
                         else {}
                     )
+                    if coordinator.state.get("verification_candidate"):
+                        options["verification_candidate"] = coordinator.state["verification_candidate"]
                     code = run_worker(
                         config,
                         session,
@@ -807,11 +857,13 @@ def supervise(coordinator, *, operation="backup", full=False) -> dict:
                     code = run_worker(
                         config,
                         session,
-                        "manual",
+                        coordinator.state.get("backup_trigger", "manual"),
                         False,
                         parent,
                         operation="verify",
                         full=full,
+                        **({"monthly_verification": coordinator.state["monthly_verification"]}
+                           if coordinator.state.get("monthly_verification") else {}),
                     )
 
             except BaseException:
@@ -949,11 +1001,11 @@ def snapshot(config: dict, state: dict | None) -> dict:
         "power_management": public_status(config),
         "monthly_verification": {
             "enabled": config.get("monthly_verification", {}).get("enabled", False),
-            "full_checksums": config.get("monthly_verification", {}).get(
-                "full_checksums", False
-            ),
+            "full_checksums": config.get("monthly_verification", {}).get("full_checksums", False),
+            "weekday": config.get("monthly_verification", {}).get("weekday", "after_backup"),
         },
         "weekday": config["weekday"],
+        "operation": state.get("operation", "backup"),
         "status": state.get("jobs", {}).get("media_backup", "idle"),
         "trigger": state.get("backup_trigger"),
         "result": state.get("backup_result"),
@@ -976,6 +1028,9 @@ def snapshot(config: dict, state: dict | None) -> dict:
     }
     monthly = state.get("monthly_verification")
     monthly_path = STATE / "monthly-verification.json"
+    if not monthly and state.get("verification_plans"):
+        latest = max(state["verification_plans"])
+        monthly = state["verification_plans"][latest]
     if not monthly and monthly_path.exists():
         monthly = json.loads(monthly_path.read_text())
     if isinstance(monthly, dict):
@@ -983,6 +1038,7 @@ def snapshot(config: dict, state: dict | None) -> dict:
             verification_month=monthly.get("slot"),
             status=monthly.get("status"),
             finished_at=monthly.get("finished_at"),
+            **{key: monthly[key] for key in ("source_backup_slot", "due_date") if key in monthly},
         )
     from maintenance import ZONE
 
@@ -993,7 +1049,7 @@ def snapshot(config: dict, state: dict | None) -> dict:
     if next_day == now.date() and now.hour >= 6:
         next_day += timedelta(days=7)
     result["next_session"] = next_day.isoformat() if config["enabled"] else None
-    for name in ("last-run", "last-success", "last-health", "progress"):
+    for name in ("last-run", "last-success", "last-health", "last-verify", "progress"):
         path = STATE / (name + ".json")
         if (STATE / (name + "-summary.json")).exists():
             path = STATE / (name + "-summary.json")
@@ -1075,7 +1131,8 @@ def validate_public_status(data: dict) -> dict:
     from media_backup_power import ERRORS as power_errors
 
     enums = {
-        "weekday": set(WEEKDAYS),
+        "weekday": set(WEEKDAYS) | {"after_backup"},
+        "operation": {"backup", "verify"},
         "activity": {"backup", "verify"},
         "failure_code": set(FAILURE_LABELS) | {None},
         "power_state": {"active", "idle", "standby", "unknown"},
@@ -1101,8 +1158,9 @@ def validate_public_status(data: dict) -> dict:
             "passed",
             "unavailable",
             "disabled",
+            "missed",
         },
-        "trigger": {"weekly", "manual", "retry", None},
+        "trigger": {"weekly", "monthly", "manual", "retry", None},
         "result": {"complete", "failed", None},
     }
 
@@ -1120,7 +1178,7 @@ def validate_public_status(data: dict) -> dict:
         if isinstance(value, str):
             if key in enums:
                 require(value in enums[key], "Invalid backup status label")
-            elif key in ("weekly_slot", "next_session", "missed_slot"):
+            elif key in ("weekly_slot", "next_session", "missed_slot", "source_backup_slot", "due_date"):
                 datetime.strptime(value, "%Y-%m-%d")
             elif key == "verification_month":
                 require(
@@ -1165,6 +1223,9 @@ def validate_public_status(data: dict) -> dict:
         )
         allowed = {
             "monthly_verification",
+            "operation",
+            "source_backup_slot",
+            "due_date",
             "full_checksums",
             "verification_month",
             "activity",
@@ -1172,6 +1233,7 @@ def validate_public_status(data: dict) -> dict:
             "connected",
             "mounted",
             "power_state",
+            "observed_at",
             "last_wake_at",
             "last_standby_at",
             "last_smart_at",
@@ -1202,6 +1264,7 @@ def validate_public_status(data: dict) -> dict:
             "last_run",
             "last_success",
             "last_health",
+            "last_verify",
             "progress",
             "finished_at",
             "elapsed_seconds",
@@ -1493,6 +1556,7 @@ def manual(
         "Enable and register media backups first",
     )
     prior = coordinator.state or {}
+    retry_verification = dict(prior.get("monthly_verification", {})) if retry and prior.get("operation") == "verify" else None
     daily_date = prior.get(
         "last_daily_date", prior.get("date") if not prior.get("backup_only") else None
     )
@@ -1500,6 +1564,7 @@ def manual(
     coordinator.state.update(
         jobs={"sync": "complete", "media_backup": "pending"},
         backup_only=True,
+        operation="verify" if retry_verification else "backup",
         last_daily_date=daily_date,
         backup_trigger="retry" if retry else "manual",
         scrub_policy_pending=False,
@@ -1508,11 +1573,17 @@ def manual(
     coordinator.state.pop("backup_weekly_slot", None)
     monthly = coordinator.state.pop("monthly_verification", None)
     if (
-        monthly
+        monthly and not monthly.get("manifest_id")
         and coordinator.state.get("verification_history", {}).get(monthly["slot"])
         == "pending"
     ):
         coordinator.state["verification_history"].pop(monthly["slot"])
+    coordinator.state.pop("verification_candidate", None)
+    if retry_verification:
+        retry_verification.update(status="pending")
+        coordinator.state["monthly_verification"] = retry_verification
+        coordinator.state["verification_history"][retry_verification["slot"]] = "pending"
+        coordinator.state.setdefault("verification_plans", {})[retry_verification["slot"]] = dict(retry_verification)
     # prepare() may reserve today's automatic slot; a manual run never consumes it.
     history = coordinator.state["backup_history"]
     today = datetime.now(ZONE).date().isoformat()
@@ -1546,7 +1617,7 @@ def recover(coordinator) -> None:
         # Without a committed identity the handshake could never authorize the
         # worker; both free inherited locks additionally prove it has exited.
         coordinator.state["backup_process_terminated"] = True
-        report_path = STATE / "last-run.json"
+        report_path = STATE / ("last-verify.json" if coordinator.state.get("operation") == "verify" else "last-run.json")
         report = json.loads(report_path.read_text()) if report_path.exists() else {}
         if report.get("session") != coordinator.state["session"]:
             report = {}
@@ -1556,6 +1627,11 @@ def recover(coordinator) -> None:
             and report.get("session") == coordinator.state["session"]
             and report.get("status") == "complete"
         )
+        expected_monthly = coordinator.state.get("monthly_verification") or {}
+        if expected_monthly.get("manifest_id"):
+            observed_monthly = report.get("monthly_verification") or {}
+            confirmed = confirmed and all(observed_monthly.get(key) == expected_monthly[key]
+                for key in ("slot", "manifest_id", "source_backup_slot", "due_date", "full_checksums"))
         coordinator.state["backup_result"] = "complete" if confirmed else "failed"
         slot = coordinator.state.get("backup_weekly_slot")
         if slot:
@@ -1564,12 +1640,13 @@ def recover(coordinator) -> None:
             ]
         verification = coordinator.state.get("monthly_verification")
         if verification:
-            verification["status"] = (report.get("monthly_verification") or {}).get(
-                "status", "failed"
-            )
-            coordinator.state["verification_history"][verification["slot"]] = (
-                verification["status"]
-            )
+            verification["status"] = ((report.get("monthly_verification") or {}).get("status", "failed")
+                                       if confirmed else "failed")
+            coordinator.state["verification_history"][verification["slot"]] = verification["status"]
+            if verification.get("manifest_id"):
+                coordinator.state.setdefault("verification_plans", {})[verification["slot"]] = dict(verification)
+        if confirmed and coordinator.state.get('verification_candidate'):
+            reserve_monthly_verification(coordinator, report)
         if confirmed:
             from media_backup_power import policy, save as save_power, public_status
 

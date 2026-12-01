@@ -150,7 +150,7 @@ function renderSnapraid(maintenance, now) {
 // Classify the newest cached measurement, never a power observation or fresh probe.
 // A newer failed/unavailable reading must not fall back to an older green result.
 function usbSmartObservation(backup) {
-  const reports = [backup?.progress, backup?.last_health, backup?.last_run, backup?.last_success]
+  const reports = [backup?.progress, backup?.last_health, backup?.last_run, backup?.last_success, backup?.last_verify]
     .filter(report => report?.health?.final?.status)
     .map(report => ({report, at: Math.max(...[report.updated_at, report.finished_at,
       ...(report.health.temperature_history || []).map(sample => sample.at)].filter(Number.isFinite), 0)}))
@@ -167,35 +167,50 @@ function usbSmartObservation(backup) {
   return {status, at};
 }
 
-function renderUsbSmart(backup) {
-  const observation = usbSmartObservation(backup), drives = $("usb-smart-drives");
-  const tile = node("article", undefined, "snapraid-drive " + observation.status);
-  tile.append(node("strong", "USB media backup"), node("span", observation.status[0].toUpperCase() + observation.status.slice(1)));
-  const note = node("p", "Last cached SMART result", "note");
-  if (observation.at > 0) note.append(document.createTextNode(" · observed "), stamp(observation.at));
-  tile.append(note); drives.replaceChildren(tile);
+function renderUsbTiles(backup, now) {
+  const drives = $("usb-smart-drives"), smart = usbSmartObservation(backup);
+  const power = backup?.power_management || {};
+  const fresh = Number.isFinite(power.observed_at) && now - power.observed_at <= 150 && power.observed_at <= now + 30;
+  const mode = power.connected === false ? "Disconnected" : ["active", "idle"].includes(power.power_state) ? "Active" : power.power_state === "standby" ? "Standby" : "Unknown";
+  const mount = power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted";
+  function tile(label, value, status, note, at) {
+    const item = node("article", undefined, "snapraid-drive " + status);
+    const title = node("strong", label); title.title = label;
+    const detail = node("p", note, "note");
+    if (Number.isFinite(at) && at > 0) detail.append(document.createTextNode(" · "), stamp(at));
+    item.append(title, node("span", value), detail);
+    return item;
+  }
+  drives.replaceChildren(
+    tile("USB SMART", smart.status[0].toUpperCase() + smart.status.slice(1), smart.status, "Last SMART check", smart.at),
+    tile("USB power", mode, !fresh ? "unknown" : mode === "Active" ? "good" : mode === "Standby" ? "info" : "warning", fresh ? "Live observation" : "Last known / unverified", power.observed_at),
+    tile("USB mount", mount, !fresh ? "unknown" : mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "warning", fresh ? "Live observation" : "Last known / unverified", power.observed_at));
+  $("usb-power-summary").textContent = "OMV checks power and mount state once per minute without waking the USB drive. " +
+    (fresh ? "Latest check is current." : "Waiting for a current observation; displayed values may be stale.");
 }
 
-function renderUsbPower(power) {
-  const summary = $("usb-power-summary"); summary.replaceChildren();
-  if (!power) { summary.textContent = "USB drive status unavailable."; return; }
-  const mode = power.connected === false ? "Disconnected" : ["active", "idle"].includes(power.power_state) ? "Active" : power.power_state === "standby" ? "Standby" : "Unknown";
-  summary.append(stateText("USB drive: " + mode, mode === "Active" ? "good" : mode === "Standby" ? "info" : "warn"));
-  summary.append(document.createTextNode(" · " + (power.mounted == null ? "Mount unverified" : power.mounted ? "Mounted" : "Unmounted")));
-  if (Number.isFinite(power.updated_at)) summary.append(document.createTextNode(" · power record updated "), stamp(power.updated_at));
-  summary.append(document.createTextNode(" · cached observation"));
+function renderBackupPreview(backup) {
+  // Examples live only in this separate disclosure, never in telemetry/history.
+  const preview = $("backup-preview");
+  const hasReport = [backup?.last_run, backup?.last_success, backup?.last_verify].some(report => report &&
+    (Number.isFinite(report.elapsed_seconds) || report.counts || report.status));
+  if (preview.dataset.initialized !== "yes") {
+    preview.open = !hasReport;
+    if (backup) preview.dataset.initialized = "yes";
+  }
+  $("backup-preview-note").textContent = hasReport ? "Your available backup results are shown above." : "No backup report is available yet. This preview shows the layout only.";
 }
 
 function renderBackup(maintenance, now) {
   const backup = maintenance?.media_backup;
-  renderUsbPower(backup?.power_management);
-  renderUsbSmart(backup);
+  renderUsbTiles(backup, now);
+  renderBackupPreview(backup);
   const metrics = $("backup-metrics");
   for (const id of ["backup-metrics", "backup-progress", "backup-coverage", "backup-counts", "backup-temperature", "backup-health", "backup-history"])
     $(id).replaceChildren();
-  $("backup-state").textContent = backup ? (backup.enabled ? backup.result || backup.progress?.status || backup.status : "Disabled") : "Not configured";
+  $("backup-state").textContent = backup ? (backup.enabled ? backup.result || backup.progress?.status || backup.status : "Disabled") : "Status unavailable";
   if (!backup) {
-    $("backup-schedule").textContent = "OMV media backup status is unavailable. Upgrade both host helpers and validate registration to enable it.";
+    $("backup-schedule").textContent = "Waiting for OMV backup telemetry. The schedule and backup results are published separately; missing telemetry does not mean backup is disabled. Upgrade both host helpers to receive the independent status updates.";
     return;
   }
   const stale = !Number.isFinite(backup.updated_at) || now - backup.updated_at > 120;
@@ -205,7 +220,7 @@ function renderBackup(maintenance, now) {
     (backup.missed_slots?.length ? " Missed weekly sessions: " + backup.missed_slots.join(", ") + ". Run manually after review." : "");
   const progress = backup.progress || {};
   const active = maintenance.active && ["running", "paused"].includes(progress.status) && !stale;
-  const reading = active ? progress : backup.last_run || progress;
+  const reading = active ? progress : (backup.operation === "verify" ? backup.last_verify : backup.last_run) || progress;
   const health = reading.health || backup.last_health?.health || {};
   const current = health.final || {};
   function metric(container, label, value) {
@@ -221,7 +236,7 @@ function renderBackup(maintenance, now) {
   const failure = backup.failure_code || backup.last_run?.failure_code;
   if (failure) metric(metrics, "Last backup failure", failure.replaceAll("_", " "));
   metric(metrics, "media-manager", maintenance.active ? "Suspended" : "Processing enabled");
-  metric(metrics, "Elapsed backup", backupDuration(reading.elapsed_seconds));
+  metric(metrics, "Elapsed USB task", backupDuration(reading.elapsed_seconds));
   metric(metrics, "Transferred", size(reading.bytes_transferred));
   metric(metrics, "Current transfer rate", Number.isFinite(reading.current_bytes_per_second) ? (reading.current_bytes_per_second / 2**20).toFixed(1) + " MiB/s" : "—");
   metric(metrics, "Average transfer rate", Number.isFinite(reading.average_bytes_per_second) ? (reading.average_bytes_per_second / 2**20).toFixed(1) + " MiB/s" : "—");
@@ -263,7 +278,11 @@ function renderBackup(maintenance, now) {
   metric(metrics, "Standby result", power.standby_result?.replaceAll("_", " ") || "—");
   if (power.last_error) metric(metrics, "USB power issue", power.last_error.replaceAll("_", " "));
   const monthly = backup.monthly_verification || {};
-  metric(metrics, "Monthly verification", monthly.enabled ? `First ${backup.weekday || "Thursday"} after backup · ${monthly.full_checksums ? "SHA-256 checksums" : "sizes and timestamps"}` : "Disabled");
+  const backupDay = backup.weekday ? backup.weekday[0].toUpperCase() + backup.weekday.slice(1) : "Thursday";
+  const monthlyTiming = monthly.weekday === "monday" ? `Monday after the first successful ${backupDay} backup each month · saved backup inventory` : `After the first ${backupDay} backup each month`;
+  metric(metrics, "Monthly verification", monthly.enabled ? `${monthlyTiming} · ${monthly.full_checksums ? "SHA-256 checksums" : "sizes and timestamps"}` : "Disabled");
+  if (monthly.due_date) metric(metrics, "Verification scheduled date", monthly.due_date);
+  if (monthly.source_backup_slot) metric(metrics, "Verification backup date", monthly.source_backup_slot);
   if (monthly.status) metric(metrics, "Monthly verification result", `${monthly.verification_month || ""} · ${monthly.status}`);
   if (active && progress.activity === "verify") metric(metrics, "Current activity", "Verifying backup files");
   const cells = $("backup-health");
@@ -304,7 +323,7 @@ function renderBackup(maintenance, now) {
     if (Number.isFinite(at)) item.append(stamp(at)); else item.append(document.createTextNode("—"));
     $("backup-history").append(item);
   }
-  for (const [label, report] of [["Last attempt", backup.last_run], ["Last success", backup.last_success], ["Independent USB health", backup.last_health]]) {
+  for (const [label, report] of [["Last backup attempt", backup.last_run], ["Last backup success", backup.last_success], ["Last verification", backup.last_verify], ["Independent USB health", backup.last_health]]) {
     const item = node("p", label + ": ");
     if (report?.finished_at) item.append(stamp(report.finished_at)); else item.append(document.createTextNode("—"));
     $("backup-history").append(item);
@@ -516,9 +535,11 @@ function renderSchedule(data) {
     const mode = schedule.catchup_active === true ? "Daily catch-up" : schedule.catchup_active === false ? `Normal weekly · ${days[schedule.scrub_weekday]}` : "Mode unavailable";
     row("SnapRAID scrub", `${mode}${schedule.coverage_problem ? " · latest coverage unavailable; saved mode retained" : ""}. After successful sync; adding catch-up work requires fresh healthy coverage. Weekly baseline ${days[schedule.scrub_weekday]}. Catch-up starts above ${schedule.catchup_start}% unscrubbed and ends at ${schedule.catchup_stop}% or less.`);
     row("Weekly USB media backup", schedule.backup_enabled ? `${days[schedule.backup_weekday]} · after all planned SnapRAID jobs and required health checks; no fixed start time.` : "Disabled");
-    row("Monthly USB verification", schedule.backup_enabled && schedule.monthly_enabled ? `After the first ${days[schedule.backup_weekday]} backup each month · no separate fixed time.` : "Disabled");
+    const verificationTiming = schedule.monthly_after_backup === false ? `${days[schedule.monthly_weekday]} after the first successful ${days[schedule.backup_weekday]} backup each month · after that day's SnapRAID jobs; compares the saved backup inventory. Failed/missed backups wait for the next successful scheduled backup.` : `After the first ${days[schedule.backup_weekday]} backup each month · no separate fixed time.`;
+    row("Monthly USB verification", schedule.backup_enabled && schedule.monthly_enabled ? verificationTiming : "Disabled");
     row("USB SMART check", schedule.backup_enabled && schedule.daily_health_enabled ? `Daily at ${clock(schedule.daily_health_minute)} · ${schedule.daily_health_allow_wake ? "may wake USB under configured policy" : "non-waking; standby readings preserve historical measurements"}.` : "Disabled");
-    row("USB power cycle", schedule.backup_enabled && schedule.power_enabled ? `${days[schedule.backup_weekday]} backup sessions · wake and mount after sync/scrub, immediately before backup; unmount and request standby after backup and monthly verification finish. Up to ${schedule.standby_max_attempts} standby requests, checked ${schedule.standby_verify_seconds} seconds after each.` : "Managed USB power disabled");
+    row("USB power / mount status", "Every minute on OMV, independently of maintenance jobs · read-only kernel mount and non-waking power checks. Requires both v4.0 host helpers.");
+    row("USB power cycle", schedule.backup_enabled && schedule.power_enabled ? `Backup and scheduled verification sessions · wake and mount after sync/scrub, immediately before USB work; unmount and request standby after that task finishes. Up to ${schedule.standby_max_attempts} standby requests, checked ${schedule.standby_verify_seconds} seconds after each.` : "Managed USB power disabled");
     row("App restoration", "After all planned work and required production health checks; restore only the original Sonarr/Radarr states. No fixed time.");
     row("Array SMART check", "After planned SnapRAID jobs and before app restoration; also after a script exits unsuccessfully.");
     row("Array accessibility monitor", `Every ${schedule.array_watch_seconds} seconds · independent of maintenance.`);

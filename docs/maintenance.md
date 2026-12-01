@@ -434,9 +434,13 @@ production storage retains the hold. Manual/retry backups use a new coordinated
 hold and leave Thursday independent. See the guide before using generic retry on
 a session containing an interrupted USB worker.
 
-The first weekly backup slot of each month (Thursday by default) freezes a monthly
-size/timestamp verification plan. It follows copying in the same worker/app hold
-before final SMART/reports, reaping, normal unmount and standby. Power-only failures
+The first successful scheduled backup of each month saves a private inventory
+and reserves monthly size/timestamp verification for the following Monday, after
+its planned SnapRAID jobs and health observations. It has a separate verification-
+only worker/app hold and USB wake/mount/unmount/standby cycle; it does not copy or
+remove media. Failed/missed backups wait for the next successful scheduled backup.
+Existing active plans and explicit `after_backup` mode retain the combined cycle.
+See [Monday verification](media-backup.md#monthly-verification-on-the-following-monday). Power-only failures
 do not turn a completed backup into failure; pending writers and uncertain
 production storage still withhold restoration. Daily USB SMART is non-waking by
 default. Read [USB power and verification](media-backup-power.md) before changes.
@@ -464,3 +468,14 @@ unmount/standby. A USB readiness failure is recorded after array jobs have alrea
 finished; production health and worker termination still govern app restoration.
 No routine wake/sleep text is added to Pushover messages. See the
 [power workflow](media-backup-power.md) and [status contract](status-web.md#scheduled-tasks-and-usb-power-status).
+
+## Independent USB observation (4.0)
+
+The master OMV installer manages `/etc/cron.d/media-manager-usb-status` for
+`media-maintenance backup-observe` every minute. Its independent private lock
+lets it run during long coordinator jobs; installation/removal includes that
+lock in the existing fail-closed setup order. The read-only restricted SSH
+`backup_observation` verb uses a delivery nonce rather than a maintenance session
+and writes only `media-backup-status.json`. It never constructs a coordinator,
+inspects Docker, changes the maintenance marker or authorizes work. Existing
+session-matched backup status remains supported.

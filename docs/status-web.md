@@ -313,7 +313,8 @@ console/CSP and desktop/mobile layout using disposable observations only.
 
 The card below Download Removal Rules lists configured Eastern hold/sync times,
 normal weekly or saved daily catch-up scrub mode/thresholds, configured weekly
-backup day, first-week monthly verification, daily USB SMART time, array SMART
+backup day, following-Monday monthly verification (or explicit legacy combined
+mode), daily USB SMART time, array SMART
 ordering, USB power-cycle ordering, app restoration, coordinator/watch intervals,
 Guard polling/import rechecks and diagnostic/browser refresh intervals. Values
 come from runtime constants and validated configuration, not illustrative data.
@@ -359,3 +360,29 @@ Keep real zero percentages/ETA and available transfer progress. No probe, public
 payload field, job policy or privilege is added. Browser-check all four USB states,
 newer independent/failed readings, collapsed/keyboard/refresh behavior and responsive
 layout with fixture data only.
+
+## Monthly Monday verification status
+
+The schedule payload adds bounded `monthly_weekday` and `monthly_after_backup`
+fields; old cached publications retain their old combined timing text. New helpers
+show Monday after the first successful scheduled backup, after that day's SnapRAID
+work. Scheduled verification and source-backup dates are fixed ISO dates, not
+estimates or implied completion. Pending/missed/failed monthly outcomes stay
+explicit. The backup panel and USB tile consume `last_verify` independently of
+weekly backup reports; no raw inventory ID, filename/path or source listing crosses
+the host boundary. `operation` distinguishes verification from copying. Rendering
+and HTTP reads remain cached and cannot open a manifest or query hardware.
+
+## USB telemetry and preview (4.0)
+
+OMV publishes USB power and mount state once per minute independently of long
+maintenance jobs. The browser refresh reads host-published telemetry only; it
+never queries disks. The tiles show the observation time, with stale values
+marked last-known/unverified after 150 seconds. SMART remains the last scheduled
+measurement and may legitimately be unknown before a recorded check. All USB
+and SnapRAID tiles have equal square dimensions at each responsive size.
+
+A separate example report disclosure opens when no real report is available.
+Every example is labeled; samples never overwrite partial legacy results, device
+observations, configuration or history. Missing telemetry is not evidence that
+backup is disabled.

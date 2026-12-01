@@ -25,6 +25,7 @@ class WeeklyBackupTests(unittest.TestCase):
         self.connection["media_backup"] = {
             "enabled": True,
             "power_management": {"enabled": False},
+            "monthly_verification": {"weekday": "after_backup"},
             "sources": {"movies": "/fixture/movies", "tv_shows": "/fixture/tv"},
             "source_mounts": {"movies": {}, "tv_shows": {}},
             "backup_mount": "/fixture/usb",
@@ -46,7 +47,7 @@ class WeeklyBackupTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
-    def backup(self, coordinator):
+    def backup(self, coordinator, **options):
         self.assertFalse(any(row["State"]["Running"] for row in self.rows.values()))
         self.assertTrue(json.loads(self.marker.read_text())["active"])
         self.assertEqual(coordinator.state["jobs"]["sync"], "complete")
@@ -55,6 +56,7 @@ class WeeklyBackupTests(unittest.TestCase):
         self.backups.append(coordinator.state["session"])
         coordinator.state["backup_process_terminated"] = True
         return {
+            "session": coordinator.state["session"],
             "status": self.backup_outcome,
             "elapsed_seconds": 123,
             "monthly_verification": (

@@ -40,7 +40,7 @@ ARRAY_SOURCE = SOURCE.with_name("torrent_guard_array.py")
 GUARDED_HELPER = "/usr/local/sbin/snapraid_guarded.py"
 GUARDED_SOURCE = SOURCE.with_name("snapraid_guarded.py")
 
-BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power")
+BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power", "media_backup_verification")
 
 
 class InstallError(RuntimeError):

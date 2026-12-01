@@ -60,8 +60,9 @@ grace interval has elapsed (15 minutes by default).
   Movie-first capacity management, SMART/thermal protection and read-only dashboard
   reporting reuse the maintenance system. Existing v1.3 backups migrate in place;
   fresh setups remain disabled until registration. The disk can wake/mount for use,
-  then unmount/enter standby; daily SMART avoids waking it. The first Thursday
-  backup each month also checks file sizes/timestamps. See [USB power management](docs/media-backup-power.md). This is a single-copy mirror:
+  then unmount/enter standby; daily SMART avoids waking it. Monthly verification
+  runs the Monday after the first successful Thursday backup, after SnapRAID,
+  checking the saved backup inventory with its own USB power cycle. See [USB power management](docs/media-backup-power.md). This is a single-copy mirror:
   stale backup files are removed before copying replacements.
 - The **save** tag exempts a live torrent from every Guard removal rule,
   including completed imports and bad releases. Tag matching ignores case.
@@ -204,3 +205,8 @@ For archive requests rejected with an origin error, preserve the browser's Host
 at Nginx or configure `STATUS_PUBLIC_ORIGIN` in v2.0 or later. See [archive troubleshooting](INSTALL_SUPPLEMENT.md#archive-origin-and-cleanup-permissions).
 Drive capability checks exercise the four cleanup folders using
 unique probe files; writable aliases require `compose.orphans.yaml`.
+
+USB power and mount tiles refresh from a non-waking OMV check every minute.
+SMART shows the last recorded check. An explicitly labeled example report is
+available before backup results exist. Upgrade both hosts with `sudo ./install.sh`
+(media first, then OMV) outside active maintenance.

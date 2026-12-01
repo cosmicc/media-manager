@@ -23,7 +23,7 @@ jobs:
       - name: Syntax check
         run: python -m py_compile guard.py deletion.py records.py orphans.py maintenance.py torrent_guard_array.py status_report.py status_web.py scripts/release_notes.py scripts/watch_logs.py scripts/maintenance_install.py scripts/install_maintenance_omv.py scripts/install_maintenance_docker.py
       - name: Backup syntax checks
-        run: python -m py_compile media_backup.py media_backup_common.py media_backup_control.py media_backup_health.py media_backup_migration.py media_backup_power.py
+        run: python -m py_compile media_backup.py media_backup_common.py media_backup_control.py media_backup_health.py media_backup_migration.py media_backup_power.py media_backup_verification.py
       - name: Validate release metadata
         # Host utilities are not installed into the non-root Guard runtime.
         run: |

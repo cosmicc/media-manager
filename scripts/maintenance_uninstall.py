@@ -26,6 +26,7 @@ else:
     from maintenance_install import ARRAY_HELPER, GUARDED_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
+from maintenance import USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE
 
 
 class Uninstaller:
@@ -222,6 +223,7 @@ class Uninstaller:
                 raise InstallError("Status marker must match the configured Guard state path")
             marker.relative_to(self.paths.root)
             self.add_file(marker)
+            self.add_file(marker.parent / 'media-backup-status.json')
             self.add_file(config)
             self.account_plan()
             sudo_file = self.paths.path("/etc/sudoers.d/torrent-guard-maintenance")
@@ -232,6 +234,14 @@ class Uninstaller:
                         raise InstallError("Dedicated sudo file contains unrelated rules; left unchanged")
             self.add_file(sudo_file)
         else:
+            usb_cron = self.paths.path(USB_STATUS_CRON)
+            if self.details(usb_cron) is not None:
+                if self.contents(usb_cron) != USB_STATUS_SCHEDULE.encode():
+                    raise InstallError('USB status cron differs; preserve for review')
+                self.add_file(usb_cron)
+            usb_directory = self.paths.path(str(USB_STATUS_DIRECTORY))
+            self.directory(usb_directory, {'lock'})
+            self.add_file(usb_directory / 'lock')
             from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
             health_cron = self.paths.path(HEALTH_CRON)
             if self.details(health_cron) is not None:
@@ -326,6 +336,7 @@ class Uninstaller:
             watch = self.paths.path(str(WATCH_DIRECTORY)) / 'state.json'
             from media_backup_common import LOCK as BACKUP_LOCK
             locks = [path.parent/'lock' for path in journals + [watch]]
+            locks.append(self.paths.path(str(USB_STATUS_DIRECTORY)) / 'lock')
             locks.append(self.paths.path(str(BACKUP_LOCK)))
             locks.append(self.paths.path("/var/lib/torrent-guard-maintenance-array/media-array.lock"))
             for lock in locks:
