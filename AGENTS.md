@@ -75,6 +75,24 @@ read-only and uses fixed fields, numeric observations and filename basenames.
 Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all six new
 modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or disks.
 
+## Schedule and USB status dashboard (v3.6)
+
+The Scheduled tasks card below Download Removal Rules reads bounded `schedule`
+fields inside the existing cached `snapraid` payload. Generate timing values from
+runtime constants and validated settings; active sessions retain frozen backup
+settings. Do not probe cron or disks from publication/rendering or infer enabled
+host jobs from configured schedules. Keep unknown/stale/disabled states explicit.
+Read [scheduled task status](docs/status-web.md#scheduled-tasks-and-usb-power-status)
+and run `tests/test_scheduled_tasks.py`, backup power tests and the root checks.
+USB stays asleep through sync/scrub, wakes/mounts immediately before backup, and
+finishes backup/monthly verification/reports before reaping and safe power cleanup.
+A USB-only failure does not bypass production health or worker-exit checks, and
+cannot alone block otherwise safe restoration. Standby gets at most three same-method requests, each followed by a ten-second
+settle and non-waking query. Retry only on confirmed active/idle; refresh device,
+production protection and unmounted checks before each request. Unknown/missing/
+unsupported observations stop retries. Routine completion Pushover copy
+omits power commentary; cached web status retains timestamps and actual outcomes.
+
 ## SnapRAID dashboard (v3.3)
 
 Read [dashboard observations](docs/status-web.md#snapraid-dashboard-v33) before

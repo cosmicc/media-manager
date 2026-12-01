@@ -94,6 +94,7 @@
           <p class="note">Weekly mirror after the session’s SnapRAID jobs · read-only status</p></div>
           <span id="backup-state" role="status">Not configured</span>
         </div>
+        <p id="usb-power-summary" class="note" role="status">USB drive status unavailable.</p>
         <p id="backup-schedule" class="note">Waiting for OMV status.</p>
         <dl id="backup-metrics" class="backup-metrics"></dl>
         <div id="backup-progress"></div>
@@ -146,6 +147,15 @@
           </div>
           <ul id="removal-rule-notes" class="note"></ul>
         </details>
+      </section>
+      <section class="panel work-panel" aria-labelledby="schedule-title">
+        <div class="section-head"><h2 id="schedule-title">Scheduled tasks</h2>
+          <span id="schedule-state" class="note" role="status">Waiting for OMV</span></div>
+        <p class="note">Eastern Time (America/New_York; EST/EDT). Times follow the configured schedule; host jobs may be paused or disabled. Dependent steps start after their prerequisites and have no fixed finish time.</p>
+        <div class="table-scroll"><table class="schedule-table" aria-label="Configured task schedules">
+          <thead><tr><th scope="col">Task</th><th scope="col">Days and times</th></tr></thead>
+          <tbody id="schedule-rows"></tbody>
+        </table></div>
       </section>
       <footer>
         <span

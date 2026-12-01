@@ -1,8 +1,7 @@
 # USB backup power management
 
 The registered backup USB stays connected to OMV but normally spends the week
-**unmounted and in standby**. Power management is part of the unreleased **3.0**
-media backup integration; it never controls mergerfs, SnapRAID data/parity or the
+**unmounted and in standby**. Power management was integrated in **3.0**; it never controls mergerfs, SnapRAID data/parity or the
 OS disk. Nothing in this guide requires new Guard container privileges or mounts.
 
 ## Lifecycle and safety
@@ -80,6 +79,16 @@ fields alongside the new sections:
 - `smart_device_type`: explicit bridge type, such as `sat` for the supplied enclosure.
 
 The default standby method sends `smartctl -s standby,now -d TYPE DEVICE`.
+After each standby request, hold the existing locks, wait **10 seconds**, then
+query power state using the explicit non-waking SMART command. Confirmed standby
+ends the sequence immediately. A confirmed active/idle result permits another
+request, up to **three total requests**, including a ten-second wait and final
+verification after the third. Revalidate the registered identity, production-disk
+exclusions and unmounted state before every retry. Unknown/disconnected readings,
+a remount or an unsupported command stop retries; never escalate methods or
+force an unmount. Three confirmed active results report failed standby without
+invalidating a successful backup or blocking safe production restoration.
+
 Explicit alternatives are `method: "hdparm"` (`hdparm -y DEVICE`) and
 `method: "sg_start"` (`sg_start --stop DEVICE`). There is no automatic cascade
 through alternative methods. Capability refusals are remembered; explicit
@@ -145,7 +154,7 @@ be established on the actual enclosure.
 
 ## Installation, migration and compatibility
 
-Upgrade the media host first and OMV second using the reviewed 3.0 checkout, outside
+Upgrade the media host first and OMV second using a current reviewed checkout, outside
 maintenance. See the [main backup guide](media-backup.md#upgrade-both-hosts).
 The master OMV installer installs missing disk utilities through Debian's package
 manager: smartmontools, util-linux/mount and psmisc, plus hdparm or sg3-utils only
@@ -205,9 +214,9 @@ verification outcome. Sleeping-disk temperatures are clearly historical.
 No browser request initiates a device query, mount, read or wake; all values are
 host-persisted observations and may be stale between scheduled/explicit checks.
 
-Final media notifications include unmount outcome, whether standby was requested,
-and verified/unverified/failed status, alongside final/peak temperatures. Serious
-storage errors still alert immediately. Power-only failures produce a warning and
+Routine final media notifications omit wake, mount, unmount and standby commentary.
+The dashboard shows the cached power/mount state and timestamps. Serious storage
+errors still alert immediately. Power-only failures produce a warning and
 preserve a successful backup result. Full logs/reports and private capability
 state remain under `/var/lib/torrent-guard-media-backup/`; never expose them as
 unrestricted root API data or delete baselines to reset power capability history.

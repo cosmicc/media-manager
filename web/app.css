@@ -738,3 +738,15 @@ footer {
 .issue-card[open] .issue-fields { margin-top: 14px; }
 .drive details { margin-top: 8px; }
 .drive-detail { display: block; overflow-wrap: anywhere; }
+
+/* Schedules have two columns; do not inherit the download table's three-column ratios. */
+.schedule-table th:first-child { width: 28%; }
+.schedule-table thead th:last-child { width: 72%; }
+.schedule-table tbody th { background: transparent; color: var(--cyan); font-weight: 600; }
+@media (max-width: 600px) {
+  .schedule-table thead { display: none; }
+  .schedule-table tbody tr { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .schedule-table tbody tr:last-child { border-bottom: 0; }
+  .schedule-table tbody th:first-child, .schedule-table tbody td { display: block; width: auto; padding: 0; border: 0; }
+  .schedule-table tbody td { margin-top: 5px; }
+}

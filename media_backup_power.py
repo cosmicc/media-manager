@@ -36,6 +36,8 @@ DEFAULTS = dict(
 )
 FSTAB = Path("/etc/fstab")
 MOUNTINFO = Path("/proc/self/mountinfo")
+STANDBY_MAX_ATTEMPTS = 3
+STANDBY_VERIFY_SECONDS = 10
 SYSFS = Path("/sys/dev/block")
 ERRORS = {
     "device_missing",
@@ -585,7 +587,7 @@ def unmount(config: dict) -> dict:
 
 
 def standby(config: dict, *, retest=False) -> dict:
-    """Request ordinary standby only on an unmounted, separately identified USB disk."""
+    """Try ordinary standby at most three times, verifying after ten seconds each."""
     disk = target(config)
     assert_safe_target(config, disk)
     require(not mounted(config), "Mounted USB standby refused")
@@ -610,27 +612,34 @@ def standby(config: dict, *, retest=False) -> dict:
         arguments = ["hdparm", "-y", disk.device]
     else:
         arguments = ["sg_start", "--stop", disk.device]
-    result = run(config, disk, arguments)
-    if result.returncode:
-        outcome = "unsupported" if unsupported(result) else "failed"
-        return save(
-            config,
-            standby_result=outcome,
-            last_error="standby_" + outcome,
-            power_state="unknown",
-        )
-    save(config, standby_result="unverified", last_error=None, mounted=False)
-    # The only operation after standby is an explicit non-waking power-mode query.
-    observed = probe(config, retest=retest)
-    verified = (
-        observed.get("power_state") == "standby"
-        and observed.get("probe_result") == "standby"
-    )
-    return save(
-        config,
-        standby_result="verified" if verified else "unverified",
-        **({"last_standby_at": time.time()} if verified else {}),
-    )
+    for attempt in range(1, STANDBY_MAX_ATTEMPTS + 1):
+        # A failed sleep request can leave the device active. Every new request
+        # still requires the original device and fresh unmounted/protection checks.
+        unchanged(config, disk)
+        assert_safe_target(config, disk)
+        require(not mounted(config), "Mounted USB standby refused")
+        save(config, standby_attempts=attempt, standby_result="unverified", last_error=None)
+        result = run(config, disk, arguments)
+        if result.returncode and unsupported(result):
+            return save(config, standby_result="unsupported", last_error="standby_unsupported",
+                        power_state="unknown")
+        save(config, mounted=False, standby_result="unverified",
+             last_error="standby_failed" if result.returncode else None)
+        # The lock remains held during settling. Identity checks touch device
+        # metadata only; the subsequent power query explicitly cannot wake USB.
+        time.sleep(STANDBY_VERIFY_SECONDS)
+        unchanged(config, disk)
+        observed = probe(config, retest=retest)
+        if observed.get("mounted") is True:
+            return save(config, standby_result="unverified", last_error="mounted_standby_refused")
+        if observed.get("power_state") == "standby" and observed.get("probe_result") == "standby":
+            return save(config, standby_result="verified", last_error=None, last_standby_at=time.time())
+        if (observed.get("power_state") not in ("active", "idle")
+                or observed.get("probe_result") not in ("active", "idle")):
+            # Unknown/disconnected/unsupported is not proof of a still-spinning
+            # disk. Preserve the observation and never issue blind retries.
+            return save(config, standby_result="unverified")
+    return save(config, standby_result="failed", last_error="standby_failed")
 
 
 def finish(

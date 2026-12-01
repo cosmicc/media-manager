@@ -81,3 +81,19 @@ refresh preservation, independent ten-group warning paging, arrow clicks,
 keyboard expansion/collapse, inert hostile strings, no overflow and clean
 console/CSP. Screenshots were visually inspected. Production services, disks and
 permissions were not contacted; temporary screenshots remain QA artifacts only.
+
+## Scheduled task and USB status validation
+
+The Scheduled tasks card follows Download Removal Rules using the approved
+navy/cyan palette, a two-column desktop table and stacked mobile task rows.
+It reports configured Eastern schedules and conditional phase order, saved
+weekly/catch-up mode, standby verification timing and monitoring cadences;
+missing/stale/disabled observations stay explicit. The backup card shows cached
+USB Active/Standby/Unknown/Disconnected state and the power-record timestamp.
+
+Playwright with installed Chromium (Browser plugin unavailable) verified local
+fixtures at 1536×1024, 768×844 and 390×844: placement, configured/custom/disabled/
+missing schedules, saved catch-up mode with unavailable coverage, USB power and
+mount labels, existing disclosures and pagers, no overflow and clean console/CSP.
+Desktop/mobile schedule screenshots were visually inspected. Browser requests
+used cached fixtures only and did not query or wake a physical USB device.

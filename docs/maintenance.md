@@ -445,3 +445,20 @@ Version 3.3 publishes bounded last sync/scrub results, coverage, pre-sync scan
 counts and scheduled array SMART health independently of USB backup enablement.
 Upgrade both helpers outside maintenance; no journal reset or extra disk probes
 are needed. See [dashboard data and limitations](status-web.md#snapraid-dashboard-v33).
+
+## Dashboard schedule reference
+
+The Scheduled tasks card below Download Removal Rules uses the coordinator's
+configured Eastern times and saved scrub mode, including customized backup
+weekday, daily USB SMART time and catch-up thresholds. It also lists monthly
+verification and app-owned monitor/poll intervals. It is a read-only reference;
+it cannot verify host cron enablement or resume a paused schedule. Active job
+plans retain their frozen settings through overruns and upgrades.
+
+USB wake/mount remains after successful sync and any scrub, immediately before
+backup. Non-backup sessions do not wake USB. After backup, planned monthly
+verification, final SMART and reports, confirmed worker exit precedes safe normal
+unmount/standby. A USB readiness failure is recorded after array jobs have already
+finished; production health and worker termination still govern app restoration.
+No routine wake/sleep text is added to Pushover messages. See the
+[power workflow](media-backup-power.md) and [status contract](status-web.md#scheduled-tasks-and-usb-power-status).
