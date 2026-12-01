@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v3.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v3.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -25,6 +25,8 @@ grace interval has elapsed (15 minutes by default).
   A status page runs in the same container behind your authenticated Nginx proxy.
   Its SnapRAID card shows last sync/scrub outcomes, durations, scrub coverage,
   the last pre-sync scan and per-drive scheduled SMART health.
+  A Scheduled tasks card shows configured Eastern timings and scrub mode; USB
+  power status shows its cached active/standby state and mount status.
   Drive access combines folders on the same observed filesystem; warning/error
   details expand individually. Recent decisions show five per page for 30 days.
   See [dashboard observations and upgrades](docs/status-web.md#snapraid-dashboard-v33).

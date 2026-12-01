@@ -147,8 +147,19 @@ function renderSnapraid(maintenance, now) {
   if (!drives.children.length) empty(drives, "Drive inventory unavailable from the last SMART check.");
 }
 
+function renderUsbPower(power) {
+  const summary = $("usb-power-summary"); summary.replaceChildren();
+  if (!power) { summary.textContent = "USB drive status unavailable."; return; }
+  const mode = power.connected === false ? "Disconnected" : ["active", "idle"].includes(power.power_state) ? "Active" : power.power_state === "standby" ? "Standby" : "Unknown";
+  summary.append(stateText("USB drive: " + mode, mode === "Active" ? "good" : mode === "Standby" ? "info" : "warn"));
+  summary.append(document.createTextNode(" · " + (power.mounted == null ? "Mount unverified" : power.mounted ? "Mounted" : "Unmounted")));
+  if (Number.isFinite(power.updated_at)) summary.append(document.createTextNode(" · power record updated "), stamp(power.updated_at));
+  summary.append(document.createTextNode(" · cached observation"));
+}
+
 function renderBackup(maintenance, now) {
   const backup = maintenance?.media_backup;
+  renderUsbPower(backup?.power_management);
   const metrics = $("backup-metrics");
   for (const id of ["backup-metrics", "backup-progress", "backup-coverage", "backup-counts", "backup-temperature", "backup-health", "backup-history"])
     $(id).replaceChildren();
@@ -217,7 +228,6 @@ function renderBackup(maintenance, now) {
   metric(metrics, "USB power management", power.enabled == null ? "Unavailable" : power.enabled ? "Enabled" : "Disabled");
   metric(metrics, "USB device (last observed)", power.connected == null ? "Unknown" : power.connected ? "Connected" : "Disconnected");
   metric(metrics, "USB filesystem (last observed)", power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted");
-  metric(metrics, "USB power (last observed)", power.power_state || "Unknown");
   metric(metrics, "Standby result", power.standby_result?.replaceAll("_", " ") || "—");
   if (power.last_error) metric(metrics, "USB power issue", power.last_error.replaceAll("_", " "));
   const monthly = backup.monthly_verification || {};
@@ -455,8 +465,45 @@ function renderDrives(drives) {
   if (!drives.length) empty($("drives"), "Drive checks are being collected.");
 }
 
+function renderSchedule(data) {
+  const body = $("schedule-rows"); body.replaceChildren();
+  const schedule = data.maintenance?.snapraid?.schedule;
+  const published = data.maintenance?.snapraid?.updated_at;
+  const now = data.served_at || Date.now()/1000;
+  const stale = !Number.isFinite(published) || now - published > 180 || published > now + 60;
+  $("schedule-state").textContent = !schedule ? "OMV schedule unavailable" : stale ? "Last-known schedule · stale" : data.maintenance?.active ? "Active session settings" : "Configured schedule";
+  function row(name, value) {
+    const line = node("tr"); line.append(node("th", name), node("td", value));
+    line.firstChild.scope = "row"; body.append(line);
+  }
+  const clock = minute => `${String(Math.floor(minute/60)).padStart(2,"0")}:${String(minute%60).padStart(2,"0")}`;
+  const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  if (schedule) {
+    row("Maintenance hold", `Daily at ${clock(schedule.hold_minute)} · stop Sonarr/Radarr; qBittorrent continues.`);
+    row("SnapRAID sync", `Daily at or after ${clock(schedule.sync_minute)} · requires successful preflight and confirmed app hold.`);
+    const mode = schedule.catchup_active === true ? "Daily catch-up" : schedule.catchup_active === false ? `Normal weekly · ${days[schedule.scrub_weekday]}` : "Mode unavailable";
+    row("SnapRAID scrub", `${mode}${schedule.coverage_problem ? " · latest coverage unavailable; saved mode retained" : ""}. After successful sync; adding catch-up work requires fresh healthy coverage. Weekly baseline ${days[schedule.scrub_weekday]}. Catch-up starts above ${schedule.catchup_start}% unscrubbed and ends at ${schedule.catchup_stop}% or less.`);
+    row("Weekly USB media backup", schedule.backup_enabled ? `${days[schedule.backup_weekday]} · after all planned SnapRAID jobs and required health checks; no fixed start time.` : "Disabled");
+    row("Monthly USB verification", schedule.backup_enabled && schedule.monthly_enabled ? `After the first ${days[schedule.backup_weekday]} backup each month · no separate fixed time.` : "Disabled");
+    row("USB SMART check", schedule.backup_enabled && schedule.daily_health_enabled ? `Daily at ${clock(schedule.daily_health_minute)} · ${schedule.daily_health_allow_wake ? "may wake USB under configured policy" : "non-waking; standby readings preserve historical measurements"}.` : "Disabled");
+    row("USB power cycle", schedule.backup_enabled && schedule.power_enabled ? `${days[schedule.backup_weekday]} backup sessions · wake and mount after sync/scrub, immediately before backup; unmount and request standby after backup and monthly verification finish. Up to ${schedule.standby_max_attempts} standby requests, checked ${schedule.standby_verify_seconds} seconds after each.` : "Managed USB power disabled");
+    row("App restoration", "After all planned work and required production health checks; restore only the original Sonarr/Radarr states. No fixed time.");
+    row("Array SMART check", "After planned SnapRAID jobs and before app restoration; also after a script exits unsuccessfully.");
+    row("Array accessibility monitor", `Every ${schedule.array_watch_seconds} seconds · independent of maintenance.`);
+    row("Maintenance coordinator", `Every ${schedule.coordinator_seconds} seconds · new sessions start only between ${clock(schedule.hold_minute)} and ${clock(schedule.start_cutoff_minute)}; active sessions may overrun.`);
+  } else row("OMV tasks", "Waiting for the host helpers to publish configured schedules; no schedule is inferred from missing observations.");
+  const settings = data.settings;
+  if (settings) {
+    row("Download polling", `Every ${settings.poll_seconds} seconds`);
+    if (Number.isFinite(settings.import_check_seconds)) row("Arr import rechecks", `Every ${settings.import_check_seconds} seconds after initial validation`);
+    if (Number.isFinite(settings.diagnostic_refresh_seconds)) row("Dashboard diagnostics", `${settings.diagnostic_refresh_seconds} seconds after the previous collection finishes`);
+  }
+  row("Dashboard refresh", "Every 10 seconds · cached status only");
+}
+
 function render(data) {
   current = data;
+  renderSchedule(data);
   renderSnapraid(data.maintenance, data.served_at || Date.now()/1000);
   renderRemovalRules(data.removal_rules);
   renderBackup(data.maintenance, data.served_at || Date.now()/1000);

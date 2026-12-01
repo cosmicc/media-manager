@@ -40,6 +40,9 @@ from torrent_guard_array import (WATCH_DIRECTORY, bounded_array_probe, check_sma
 
 ZONE = ZoneInfo("America/New_York")
 CONTAINERS = ("sonarr", "radarr")
+MAINTENANCE_START_MINUTE = 2 * 60
+SYNC_START_MINUTE = MAINTENANCE_START_MINUTE + 1
+SESSION_START_CUTOFF_MINUTE = 6 * 60
 SCRUB_WEEKDAY = 0  # Monday in datetime.weekday(); applies to newly prepared sessions.
 JOBS = {"sync": "/usr/local/sbin/snapraid-guarded-sync",
         "scrub": "/usr/local/sbin/snapraid-guarded-scrub"}
@@ -209,6 +212,70 @@ def read_maintenance(state_db: str | Path) -> dict:
         return {"active": True, "detail": "Maintenance status unreadable; processing suspended for safety"}
 
 
+def schedule_snapshot(backup: dict, policy: dict, thresholds: dict) -> dict:
+    """Project configured app-owned schedules without probing cron or storage."""
+    from media_backup_control import WEEKDAYS
+    from media_backup_power import (STANDBY_MAX_ATTEMPTS, STANDBY_VERIFY_SECONDS,
+                                    policy as power_policy)
+
+    power = power_policy(backup)
+    hours, minutes = map(int, backup["daily_health_time"].split(":"))
+    return validate_schedule_status({
+        "hold_minute": MAINTENANCE_START_MINUTE,
+        "sync_minute": SYNC_START_MINUTE,
+        "start_cutoff_minute": SESSION_START_CUTOFF_MINUTE,
+        "scrub_weekday": SCRUB_WEEKDAY,
+        "catchup_active": policy.get("active"),
+        "coverage_problem": bool(policy.get("status_problem", False)),
+        "catchup_start": thresholds["start"], "catchup_stop": thresholds["stop"],
+        "backup_enabled": backup["enabled"],
+        "backup_weekday": WEEKDAYS.index(backup["weekday"]),
+        "monthly_enabled": backup.get("monthly_verification", {}).get("enabled", False),
+        "daily_health_enabled": backup["daily_health_enabled"],
+        "daily_health_minute": hours * 60 + minutes,
+        "power_enabled": power["enabled"],
+        "standby_max_attempts": STANDBY_MAX_ATTEMPTS,
+        "standby_verify_seconds": STANDBY_VERIFY_SECONDS,
+        "daily_health_allow_wake": not power["enabled"] or power["daily_smart_allow_wake"],
+        "coordinator_seconds": 60, "array_watch_seconds": 60,
+    })
+
+
+def validate_schedule_status(data: dict) -> dict:
+    """Accept only fixed, bounded schedule fields across the restricted channel."""
+    fields = {
+        "hold_minute", "sync_minute", "start_cutoff_minute", "scrub_weekday",
+        "catchup_active", "coverage_problem", "catchup_start", "catchup_stop",
+        "backup_enabled", "backup_weekday", "monthly_enabled", "daily_health_enabled",
+        "daily_health_minute", "coordinator_seconds", "array_watch_seconds",
+        "power_enabled", "daily_health_allow_wake", "standby_max_attempts", "standby_verify_seconds",
+    }
+    if not isinstance(data, dict) or set(data) != fields:
+        raise ValueError("Invalid schedule fields")
+    for key in ("hold_minute", "sync_minute", "start_cutoff_minute", "daily_health_minute"):
+        if type(data[key]) is not int or not 0 <= data[key] < 1440:
+            raise ValueError("Invalid schedule time")
+    for key in ("scrub_weekday", "backup_weekday"):
+        if type(data[key]) is not int or not 0 <= data[key] <= 6:
+            raise ValueError("Invalid schedule weekday")
+    for key in ("coverage_problem", "backup_enabled", "monthly_enabled", "daily_health_enabled",
+                "power_enabled", "daily_health_allow_wake"):
+        if type(data[key]) is not bool:
+            raise ValueError("Invalid schedule flag")
+    if data["catchup_active"] is not None and type(data["catchup_active"]) is not bool:
+        raise ValueError("Invalid scrub mode")
+    if (type(data["catchup_start"]) is not int or type(data["catchup_stop"]) is not int
+            or not 0 <= data["catchup_stop"] < data["catchup_start"] <= 100):
+        raise ValueError("Invalid displayed scrub thresholds")
+    if (type(data["standby_max_attempts"]) is not int or not 1 <= data["standby_max_attempts"] <= 3
+            or type(data["standby_verify_seconds"]) is not int or not 1 <= data["standby_verify_seconds"] <= 60):
+        raise ValueError("Invalid standby verification schedule")
+    for key in ("coordinator_seconds", "array_watch_seconds"):
+        if type(data[key]) is not int or not 1 <= data[key] <= 3600:
+            raise ValueError("Invalid schedule interval")
+    return data
+
+
 def validate_array_status(data: dict) -> dict:
     """Validate the small, fixed public SnapRAID schema at the SSH boundary."""
     def number(value, maximum=10**12):
@@ -218,7 +285,7 @@ def validate_array_status(data: dict) -> dict:
         if not isinstance(value, dict) or set(value) - set(allowed):
             raise ValueError("Invalid array status fields")
 
-    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart"))
+    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule"))
     if not number(data.get("updated_at")):
         raise ValueError("Invalid array status timestamp")
     fields(data.get("jobs", {}), ("sync", "scrub"))
@@ -256,6 +323,8 @@ def validate_array_status(data: dict) -> dict:
                     or not re.fullmatch(r"[A-Za-z0-9_.+, -]{1,256}", drive["name"])
                     or drive.get("status") not in ("good", "warning", "bad", "unknown")):
                 raise ValueError("Invalid array drive status")
+    if "schedule" in data:
+        validate_schedule_status(data["schedule"])
     if len(json.dumps(data).encode()) > 8192:
         raise ValueError("Oversized array status")
     return data
@@ -269,6 +338,8 @@ def array_snapshot(state: dict) -> dict:
     """
     result = json.loads(json.dumps(state.get("snapraid_status", {})))
     result["updated_at"] = time.time()
+    if "schedule_status" in state:
+        result["schedule"] = state["schedule_status"]
     jobs = result.setdefault("jobs", {})
     result["current_jobs"] = {job: phase for job, phase in state.get("jobs", {}).items()
                               if job in ("sync", "scrub") and not state.get("backup_only")}
@@ -520,7 +591,8 @@ class Coordinator:
             # an old active marker forever after a transient status write error.
             self.save()
         if not self.state or not self.state["active"]:
-            if (now.hour < 2 or now.hour >= 6
+            if (now.hour * 60 + now.minute < MAINTENANCE_START_MINUTE
+                    or now.hour * 60 + now.minute >= SESSION_START_CUTOFF_MINUTE
                     or self.state and (self.state.get("last_daily_date") if self.state.get("backup_only") else self.state["date"]) == now.date().isoformat()):
                 return
             self.prepare(now)
@@ -529,7 +601,7 @@ class Coordinator:
         if any(value in ("running", "failed") for value in jobs.values()):
             raise MaintenanceError("SnapRAID job failed or was interrupted; confirm jobs have stopped before retrying")
         old_date = self.state["date"] != now.date().isoformat()
-        if jobs["sync"] == "pending" and (old_date or (now.hour, now.minute) >= (2, 1)):
+        if jobs["sync"] == "pending" and (old_date or now.hour * 60 + now.minute >= SYNC_START_MINUTE):
             self.run_job("sync")
         if jobs["sync"] == "complete":
             self.plan_scrub()
@@ -1038,6 +1110,10 @@ class RemoteCoordinator(Coordinator):
     def save(self) -> None:
         """Save recovery intent; cached dashboard projection cannot affect job safety."""
         try:
+            self.state["schedule_status"] = schedule_snapshot(
+                self.state.get("media_backup_config", self.backup_settings) if self.state.get("active") else self.backup_settings,
+                self.state.get("scrub_policy", {}),
+                self.state.get("scrub_thresholds", self.scrub_thresholds) if self.state.get("active") else self.scrub_thresholds)
             self.state["snapraid_status"] = array_snapshot(self.state)
         except (ValueError, TypeError, KeyError):
             LOG.warning("SnapRAID dashboard projection unavailable; private observations retained")

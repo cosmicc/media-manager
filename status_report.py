@@ -417,6 +417,7 @@ def collect_status() -> dict:
     from guard import ApiError, Config, Http, Qbit, VERSION, torrent_app
 
     config = Config.from_env()
+    from status_web import REFRESH_SECONDS
     from maintenance import read_maintenance
     maintenance = read_maintenance(config.state_db)
     result = {"version": VERSION, "collected_at": time.time(), "services": [], "drives": [],
@@ -424,6 +425,7 @@ def collect_status() -> dict:
               "settings": {"dry_run": config.dry_run, "cleanup_leftovers": config.cleanup_leftovers,
                            "orphan_cleanup": config.orphan_cleanup,
                            "import_grace_minutes": config.import_grace_minutes, "poll_seconds": config.poll_seconds,
+                           "import_check_seconds": config.import_check_seconds, "diagnostic_refresh_seconds": REFRESH_SECONDS,
                            "verify_video_content": config.verify_video_content, "uid": os.getuid(), "gid": os.getgid()}}
     names = {}
     try:

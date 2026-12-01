@@ -901,20 +901,6 @@ def complete_notification(report: dict) -> None:
     from media_backup_common import notification_context
 
     notification_context(scope=report["session"])
-    power = report.get("power_management", {})
-    if power.get("enabled"):
-        message += (
-            "\nUSB unmounted: "
-            + ("yes" if power.get("mounted") is False else "unverified")
-            + "\nUSB standby requested: "
-            + (
-                "no"
-                if power.get("standby_result") in ("disabled", "not_requested", None)
-                else "yes"
-            )
-            + "\nUSB standby: "
-            + power.get("standby_result", "not_requested")
-        )
     notify(
         "Media "
         + ("verification" if report.get("operation") == "verify" else "backup")

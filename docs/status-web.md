@@ -308,3 +308,32 @@ Browser-check grouped media with mixed permissions/failures, separate unidentifi
 media/equal capacities, one capacity per group, warning arrows and keyboard/refresh,
 independent pagers, expiry/clamping, scan empty/unavailable states, hostile strings,
 console/CSP and desktop/mobile layout using disposable observations only.
+
+## Scheduled tasks and USB power status
+
+The card below Download Removal Rules lists configured Eastern hold/sync times,
+normal weekly or saved daily catch-up scrub mode/thresholds, configured weekly
+backup day, first-week monthly verification, daily USB SMART time, array SMART
+ordering, USB power-cycle ordering, app restoration, coordinator/watch intervals,
+Guard polling/import rechecks and diagnostic/browser refresh intervals. Values
+come from runtime constants and validated configuration, not illustrative data.
+Active sessions retain frozen backup settings; inactive sessions show current
+configuration. Coverage failures retain and label saved catch-up mode. Displaying
+a schedule does not confirm that the corresponding host cron job is enabled;
+paused/disabled host scheduling must be reviewed on the host. Missing or stale
+helper publications remain explicit and do not invent a schedule.
+
+`schedule_snapshot` projects fixed numeric timing/weekday/threshold fields and
+booleans, and `validate_schedule_status` strictly checks the complete allowlist
+inside the existing 8-KiB `array_status` bound. There is no new action route,
+remote cron query, device access, probe or daemon heartbeat update. Upgrade both
+host helpers outside maintenance to publish the fields; old/missing fields leave
+the new card unavailable. Existing job plans and device policies are unchanged.
+
+The backup card prominently labels cached USB Active (including spinning idle),
+Standby, Unknown or Disconnected, alongside mount state and the power record
+update time. These are saved observations, not a live read or assurance the disk
+has stayed in that state. Requests and refreshes cannot wake/query the device.
+Keep physical unknown/disconnected states distinct from verified standby, and
+continue showing power failure details. Routine Pushover completion messages
+omit USB shutdown commentary while existing failure reporting remains.

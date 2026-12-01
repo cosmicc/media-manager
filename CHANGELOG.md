@@ -3,6 +3,32 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.6 - 12.01.2026
+
+### Added
+
+- Up to three USB standby requests, waiting ten seconds before each non-waking
+  verification; stop on success or uncertain state and revalidate safety on retries.
+- Scheduled tasks card below Download Removal Rules, showing Eastern sync/hold
+  times, weekly or daily catch-up scrub mode, configured backup/SMART days and
+  times, monthly verification, USB power-cycle order and monitoring intervals.
+- Prominent cached USB Active/Standby/Unknown status with mount state and record
+  timestamp, distinguishing disconnected storage from confirmed standby.
+
+### Changed
+
+- Keep USB asleep during sync/scrub; the existing managed lifecycle wakes and
+  mounts immediately before a scheduled backup and finishes monthly verification
+  and reports before confirmed worker exit, safe unmount and standby.
+- Remove routine USB unmount/standby commentary from final Pushover notifications;
+  keep existing failure reporting and private power evidence.
+
+### Fixed
+
+- Distinguish configured schedules, missing/stale observations, disabled backup
+  tasks and saved catch-up mode when coverage is unavailable, without claiming
+  that a paused host scheduler is enabled or that a cached power state is live.
+
 ## 3.5 - 11.30.2026
 
 ### Added

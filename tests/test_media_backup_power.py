@@ -46,6 +46,10 @@ class PowerTests(unittest.TestCase):
         self.is_mounted = False
         self.state = "standby"
         self.commands = []
+        self.sleep = Mock()
+        sleep_patch = patch("media_backup_power.time.sleep", self.sleep)
+        sleep_patch.start()
+        self.addCleanup(sleep_patch.stop)
         self.replies = {}
         self.fstab = self.root / "fstab"
         self.fstab.write_text(
@@ -126,6 +130,112 @@ class PowerTests(unittest.TestCase):
         self.assertEqual(report["standby_result"], "verified")
         self.assertEqual(report["power_state"], "standby")
         self.assertIsNotNone(report["last_standby_at"])
+
+    def test_standby_request_waits_ten_seconds_before_nonwaking_verification(self):
+        events = []
+        original = self.command
+        def command(*args, **kwargs):
+            events.append("query" if args[:3] == ("smartctl", "-j", "-n") else "request")
+            return original(*args, **kwargs)
+        self.sleep.side_effect = lambda seconds: events.append(("wait", seconds))
+        with patch.object(power, "cmd", side_effect=command):
+            result = power.standby(self.config)
+        self.assertEqual(events, ["request", ("wait", 10), "query"])
+        self.assertEqual(result["standby_result"], "verified")
+        self.assertEqual(result["standby_attempts"], 1)
+
+    def test_second_and_third_attempt_success_stop_immediately(self):
+        for succeeds_on in (2, 3):
+            with self.subTest(succeeds_on=succeeds_on):
+                self.commands.clear()
+                self.sleep.reset_mock()
+                original = self.command
+                attempts = 0
+                def command(*args, **kwargs):
+                    nonlocal attempts
+                    result = original(*args, **kwargs)
+                    if args[:3] == ("smartctl", "-s", "standby,now"):
+                        attempts += 1
+                        self.state = "standby" if attempts >= succeeds_on else "active"
+                    return result
+                with patch.object(power, "cmd", side_effect=command):
+                    result = power.standby(self.config)
+                self.assertEqual(result["standby_result"], "verified")
+                self.assertEqual(result["standby_attempts"], succeeds_on)
+                self.assertEqual(self.names().count("standby,now"), succeeds_on)
+                self.assertEqual(self.names().count("-n"), succeeds_on)
+                self.assertEqual(self.sleep.call_args_list, [unittest.mock.call(10)] * succeeds_on)
+
+    def test_still_active_after_three_attempts_stops_with_failure(self):
+        original = self.command
+        def command(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[:3] == ("smartctl", "-s", "standby,now"):
+                self.state = "active"
+            return result
+        with patch.object(power, "cmd", side_effect=command):
+            result = power.standby(self.config)
+        self.assertEqual(result["standby_result"], "failed")
+        self.assertEqual(result["power_state"], "active")
+        self.assertEqual(result["last_error"], "standby_failed")
+        self.assertEqual(self.names().count("standby,now"), 3)
+        self.assertEqual(self.sleep.call_args_list, [unittest.mock.call(10)] * 3)
+        self.assertNotIn("last_standby_at", result)
+
+    def test_unknown_verification_does_not_trigger_blind_retry(self):
+        self.replies["probe"] = subprocess.CompletedProcess([], 2, "{}", "query failed")
+        result = power.standby(self.config)
+        self.assertEqual(result["standby_result"], "unverified")
+        self.assertEqual(result["power_state"], "unknown")
+        self.assertEqual(self.names().count("standby,now"), 1)
+        self.sleep.assert_called_once_with(10)
+
+    def test_changed_identity_after_wait_blocks_query_and_another_request(self):
+        def disappear(_seconds):
+            self.disk = power.Target(self.disk.partition, self.disk.physical, self.disk.device, 999, 998)
+        self.sleep.side_effect = disappear
+        with self.assertRaisesRegex(BackupError, "identity changed"):
+            power.standby(self.config)
+        self.assertEqual(self.names(), ["standby,now"])
+
+    def test_remounted_device_after_wait_never_receives_a_second_request(self):
+        self.sleep.side_effect = lambda _seconds: setattr(self, "is_mounted", True)
+        result = power.standby(self.config)
+        self.assertEqual(result["standby_result"], "unverified")
+        self.assertEqual(result["last_error"], "mounted_standby_refused")
+        self.assertEqual(self.names().count("standby,now"), 1)
+
+    def test_command_failure_retries_only_after_confirmed_active_reading(self):
+        original = self.command
+        attempts = 0
+        def command(*args, **kwargs):
+            nonlocal attempts
+            result = original(*args, **kwargs)
+            if args[:3] == ("smartctl", "-s", "standby,now"):
+                attempts += 1
+                if attempts == 1:
+                    self.state = "active"
+                    return subprocess.CompletedProcess(args, 1, "", "transient request failure")
+            return result
+        with patch.object(power, "cmd", side_effect=command):
+            result = power.standby(self.config)
+        self.assertEqual(result["standby_result"], "verified")
+        self.assertEqual(result["standby_attempts"], 2)
+        self.assertIsNone(result["last_error"])
+
+    def test_production_protection_is_rechecked_before_retry(self):
+        original = self.command
+        def command(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args[:3] == ("smartctl", "-s", "standby,now"):
+                self.state = "active"
+            return result
+        with patch.object(power, "cmd", side_effect=command), patch.object(
+            power, "assert_safe_target", side_effect=[None, None, BackupError("protected target changed")]
+        ):
+            with self.assertRaisesRegex(BackupError, "protected target changed"):
+                power.standby(self.config)
+        self.assertEqual(self.names().count("standby,now"), 1)
 
     def test_live_worker_blocks_all_cleanup(self):
         with self.assertRaises(BackupError):
