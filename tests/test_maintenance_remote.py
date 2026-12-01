@@ -17,6 +17,9 @@ class RemoteMaintenanceTests(unittest.TestCase):
     """OMV owns scheduling/jobs; the separate agent owns container recovery."""
 
     def setUp(self):
+        startup = patch.object(Coordinator, "wait_for_startup", autospec=True)
+        startup.start()
+        self.addCleanup(startup.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)

@@ -463,6 +463,12 @@ class Progress:
             "counts": stats,
             "health": self.monitor.report(),
         }
+        if ((stats.get('blocked_movies', 0) or stats.get('skipped_tv_shows', 0))
+                and all(category in mirror.src and category in mirror.dst for category in engine.CATEGORIES)):
+            data['capacity_shortfall'] = engine.remaining_capacity(
+                mirror.src, mirror.dst, getattr(mirror, 'upgrades', {}),
+                free=data['free_bytes'], block=filesystem.f_frsize,
+                reserve=mirror.reserve, scratch=mirror.scratch)
         atomic_json(STATE / "progress.json", data)
 
 
@@ -707,6 +713,7 @@ def run_worker(
             observed = json.loads((STATE / "progress.json").read_text())
             if observed.get("session") == session:
                 for key in (
+                    "capacity_shortfall",
                     "coverage",
                     "capacity_bytes",
                     "free_bytes",
@@ -1060,6 +1067,7 @@ def snapshot(config: dict, state: dict | None) -> dict:
         if name == "progress" and data.get("session") != state.get("session"):
             continue
         allowed = (
+            "capacity_shortfall",
             "status",
             "failure_code",
             "updated_at",
@@ -1222,6 +1230,11 @@ def validate_public_status(data: dict) -> dict:
             "Invalid backup status object",
         )
         allowed = {
+            "capacity_shortfall",
+            "remaining_files",
+            "remaining_bytes",
+            "additional_bytes",
+            "scratch_bytes",
             "monthly_verification",
             "operation",
             "source_backup_slot",

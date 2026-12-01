@@ -43,6 +43,7 @@ CONTAINERS = ("sonarr", "radarr")
 MAINTENANCE_START_MINUTE = 2 * 60
 SYNC_START_MINUTE = MAINTENANCE_START_MINUTE + 1
 SESSION_START_CUTOFF_MINUTE = 6 * 60
+APP_STARTUP_GRACE_SECONDS = 60
 SCRUB_WEEKDAY = 0  # Monday in datetime.weekday(); applies to newly prepared sessions.
 JOBS = {"sync": "/usr/local/sbin/snapraid-guarded-sync",
         "scrub": "/usr/local/sbin/snapraid-guarded-scrub"}
@@ -55,6 +56,8 @@ USB_STATUS_CRON = '/etc/cron.d/media-manager-usb-status'
 USB_STATUS_SCHEDULE = ('# media-manager independent non-waking USB status\n'
                        'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n'
                        '* * * * * root /usr/local/sbin/media-maintenance backup-observe\n')
+USB_VIEW_LEASE_SECONDS = 45
+USB_VIEW_LEASE_FILE = 'usb-status-viewers.json'
 
 
 LOG = logging.getLogger(__name__)
@@ -204,8 +207,20 @@ def read_maintenance(state_db: str | Path) -> dict:
         if len(raw) > 65536:
             raise ValueError('Oversized telemetry file')
         backup = validate_public_status(json.loads(raw))
-        if backup.get('updated_at', 0) >= result.get('media_backup', {}).get('updated_at', 0):
-            result['media_backup'] = backup
+        previous = result.get('media_backup', {})
+        combined = dict(backup if backup.get('updated_at', 0) >= previous.get('updated_at', 0) else previous)
+        observed_power = backup.get('power_management') or {}
+        previous_power = previous.get('power_management') or {}
+        # Report publication time is not a drive observation time. Independently
+        # retain live telemetry unless a later lifecycle observation supersedes it.
+        def observation_time(record, key):
+            value = record.get(key)
+            return value if type(value) in (int, float) and math.isfinite(value) else 0
+        if observed_power or previous_power:
+            combined['power_management'] = dict(max(
+                (observed_power, previous_power),
+                key=lambda record: max(observation_time(record, 'observed_at'), observation_time(record, 'updated_at'))))
+        result['media_backup'] = combined
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
         pass  # Optional telemetry cannot weaken the independent safety marker.
     return result
@@ -432,6 +447,14 @@ class ArrayHold(MaintenanceError):
     """An array precheck/health incident requiring explicit operator recovery."""
 
 
+def startup_boot_id() -> str:
+    """Bind persisted monotonic startup deadlines to this Linux boot."""
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    if not re.fullmatch(r'[0-9a-f-]{36}', boot):
+        raise MaintenanceError('Cannot verify host boot identity for startup grace')
+    return boot
+
+
 class Coordinator:
     """Run saved maintenance jobs while preventing overlapping imports."""
 
@@ -603,16 +626,75 @@ class Coordinator:
         for name, saved in self.state["containers"].items():
             if self.inspect(name)["Id"] != saved["id"]:
                 raise MaintenanceError(name + " was replaced; cannot restore automatically")
+        self.state['restoring'] = True
         self.state["detail"] = "SnapRAID jobs finished; restoring Sonarr and Radarr"
         self.save()
+        restarted = False
         for name, saved in self.state["containers"].items():
             self.docker("update", "--restart=" + saved["policy"], saved["id"])
             if saved["running"] and not self.inspect(name)["State"]["Running"]:
                 self.docker("start", saved["id"])
+                restarted = True
             if self.inspect(name)["State"]["Running"] != saved["running"]:
                 raise MaintenanceError("Could not restore original running state: " + name)
+        self.wait_for_startup(restarted=restarted)
+        self.state.pop('restoring', None)
         self.state.update(active=False, detail="Maintenance complete; original container states restored")
         self.save()
+
+    def wait_for_startup(self, *, restarted: bool = False) -> None:
+        """Keep Guard suspended for a full minute after the last app starts.
+
+        Persist the deadline before waiting. Same-boot retries retain elapsed time;
+        new boots, new starts or changed Docker start timestamps require a fresh
+        minute. No Arr API is polled to determine readiness during this grace.
+        """
+        def identities() -> dict:
+            """Verify original states and capture Docker's actual start identity."""
+            running = {}
+            for name, saved in self.state['containers'].items():
+                row = self.inspect(name)
+                if row['Id'] != saved['id'] or row['State']['Running'] != saved['running']:
+                    raise MaintenanceError('Container state changed during startup grace: ' + name)
+                if saved['running']:
+                    started_at = row['State'].get('StartedAt')
+                    if not isinstance(started_at, str) or not 1 <= len(started_at) <= 128:
+                        raise MaintenanceError('Cannot verify app start identity: ' + name)
+                    running[name] = {'id': row['Id'], 'started_at': started_at}
+            return running
+
+        try:
+            expected = identities()
+            if not expected:
+                return  # Both apps were originally stopped; do not start them.
+            boot = startup_boot_id()
+            now = time.monotonic()
+            grace = self.state.get('startup_grace')
+            if (restarted or not isinstance(grace, dict) or grace.get('boot') != boot
+                    or grace.get('containers') != expected
+                    or type(grace.get('deadline')) not in (int, float)
+                    or not math.isfinite(grace['deadline'])
+                    or not 0 <= grace['deadline'] <= now + APP_STARTUP_GRACE_SECONDS):
+                grace = {'boot': boot, 'containers': expected,
+                         'deadline': now + APP_STARTUP_GRACE_SECONDS}
+                self.state['startup_grace'] = grace
+            self.state['detail'] = (f'Sonarr/Radarr restored; waiting {APP_STARTUP_GRACE_SECONDS} seconds '
+                                    'before resuming download checks and file processing')
+            self.save()  # The public active marker remains true throughout startup.
+            while True:
+                remaining = grace['deadline'] - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(5, remaining))
+                if identities() != expected:
+                    raise MaintenanceError('App restarted during startup grace; processing remains suspended')
+            if identities() != expected:
+                raise MaintenanceError('App restarted before startup grace completed')
+        except (MaintenanceError, OSError, ValueError, KeyError, TypeError):
+            self.state.pop('startup_grace', None)
+            self.state['detail'] = 'App startup verification interrupted; download checks and file processing remain suspended'
+            self.save()
+            raise
 
     def tick(self, now: datetime | None = None) -> None:
         """Run the saved job plan sequentially, retaining the hold through overruns."""
@@ -622,6 +704,11 @@ class Coordinator:
             # In particular, a completed session must not leave Guard held by
             # an old active marker forever after a transient status write error.
             self.save()
+            if self.state['active'] and self.state.get('restoring'):
+                if any(phase != 'complete' for phase in self.state['jobs'].values()):
+                    raise MaintenanceError('Restoration intent conflicts with unfinished maintenance jobs')
+                self.restore()
+                return
         if not self.state or not self.state["active"]:
             if (now.hour * 60 + now.minute < MAINTENANCE_START_MINUTE
                     or now.hour * 60 + now.minute >= SESSION_START_CUTOFF_MINUTE
@@ -672,6 +759,28 @@ def private_directory(path: Path) -> None:
         raise MaintenanceError("State directory must be root-owned, mode 0700, without symlinks")
 
 
+def usb_viewers_active(directory: Path) -> bool:
+    """Read an expiring UI-demand hint; it never authorizes array/backup work."""
+    try:
+        fd = os.open(directory / USB_VIEW_LEASE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            raw = stream.read(513)
+        if len(raw) > 512:
+            return False
+        lease = json.loads(raw)
+        if not isinstance(lease, dict) or set(lease) != {'updated_at', 'expires_at'}:
+            return False
+        if any(type(lease[key]) not in (int, float) or not math.isfinite(lease[key]) for key in lease):
+            return False
+        now = time.time()
+        return (0 <= now - lease['updated_at'] <= USB_VIEW_LEASE_SECONDS
+                and now < lease['expires_at'] <= lease['updated_at'] + USB_VIEW_LEASE_SECONDS)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+
+
 def observe_backup(settings: dict, state_directory: Path,
                    directory: Path = USB_STATUS_DIRECTORY) -> None:
     """Publish independent, bounded USB telemetry even during a long array job.
@@ -693,6 +802,25 @@ def observe_backup(settings: dict, state_directory: Path,
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        nonce = uuid.uuid4().hex
+        reply = subprocess.run(ssh_command(settings, 'backup_interest ' + nonce), check=True, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        interest = json.loads(reply.stdout)
+        if (not isinstance(interest, dict) or set(interest) != {'ok', 'session', 'watching'}
+                or interest['ok'] is not True or interest['session'] != nonce
+                or type(interest['watching']) is not bool):
+            raise MaintenanceError('USB viewer status was not acknowledged')
+        if not interest['watching']:
+            return  # No viewer: do not load reports, query devices or publish updates.
+        attempt_path = directory / 'last-attempt.json'
+        now = time.time()
+        if attempt_path.exists():
+            attempted = root_config(attempt_path).get('attempted_at')
+            if type(attempted) not in (int, float) or not math.isfinite(attempted):
+                raise MaintenanceError('Invalid USB observation attempt time')
+            if int(now // 60) == int(attempted // 60):
+                return
+        atomic_json(attempt_path, {'attempted_at': now}, 0o600)
         path = state_directory / 'state.json'
         state = root_config(path) if path.exists() else {}
         config = (state['media_backup_config'] if state.get('active') and 'media_backup_config' in state
@@ -1597,6 +1725,8 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
     if not isinstance(request, str) or len(request) > 90000:
         raise MaintenanceError('Oversized restricted maintenance request')
     words = shlex.split(request)
+    if len(words) == 2 and words[0] == 'backup_interest' and re.fullmatch(r'[0-9a-f]{32}', words[1]):
+        return {'ok': True, 'session': words[1], 'watching': usb_viewers_active(status_file.parent)}
     if len(words) == 2 and words[0].startswith('backup_observation:'):
         from media_backup_control import validate_public_status
         import base64

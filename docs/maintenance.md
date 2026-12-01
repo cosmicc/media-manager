@@ -29,7 +29,9 @@ The SSH host address is operator configuration, never a production default.
 - Collect array SMART health before restoration; critical/incomplete results
   latch an operator-review hold. See [array protection and SMART](array-safety.md).
 - Restore original policies and start only previously running apps once all jobs
-  and required health checks succeed. 06:00 is an expected end time, never a forced restart deadline.
+  and required health checks succeed. Keep Media Manager suspended for **60 seconds
+  after the apps are confirmed running**, then resume its download checker and
+  file processing. 06:00 is an expected end time, never a forced restart deadline.
 
 The coordinator catches up missed ticks during 02:00–06:00, including the spring
 DST jump. An active session continues through overruns and across dates. It does
@@ -473,9 +475,41 @@ No routine wake/sleep text is added to Pushover messages. See the
 
 The master OMV installer manages `/etc/cron.d/media-manager-usb-status` for
 `media-maintenance backup-observe` every minute. Its independent private lock
-lets it run during long coordinator jobs; installation/removal includes that
+lets it run during long coordinator jobs when a visible dashboard tab requests
+monitoring; installation/removal includes that
 lock in the existing fail-closed setup order. The read-only restricted SSH
 `backup_observation` verb uses a delivery nonce rather than a maintenance session
 and writes only `media-backup-status.json`. It never constructs a coordinator,
 inspects Docker, changes the maintenance marker or authorizes work. Existing
 session-matched backup status remains supported.
+
+The observer first sends `backup_interest NONCE` through the existing restricted
+SSH agent. The media host reads only the aggregate viewer lease beside the safety
+marker. Missing/invalid/expired demand skips USB polling. No additional SSH keys
+or permissions are given to the container. One private last-attempt.json prevents
+multiple invocations/viewers from creating more than one query per calendar minute.
+Closing/hiding the final tab releases demand; abrupt disconnects expire after
+45 seconds. In-flight observations may finish. Backup/SMART/sync/scrub schedules
+and required safety checks operate normally without viewers.
+
+## Startup grace before resuming processing
+
+The media-host helper retains the active maintenance marker for a full minute
+after the last previously running Sonarr/Radarr container starts. This also
+suppresses Arr diagnostic requests while they initialize. The UI shows the startup
+wait through the existing maintenance status. Apps originally stopped remain
+stopped; if neither app needs to run, no startup delay is needed.
+
+The helper persists restoration intent, Linux boot identity, Docker container
+IDs/start timestamps and a monotonic deadline before waiting. A same-boot retry
+waits only the remaining time; a reboot or another app start resets the minute.
+Missing/changed identity, paused/restarting containers or state-check failures
+keep processing suspended. Interrupted local restoration resumes directly without
+stopping the apps again, and never bypasses unfinished jobs.
+
+The restricted finish request acknowledges completion only after this grace and
+final identity/state verification. A lost acknowledgement after completion does
+not repeat the delay or start/stop apps. Sync/scrub/USB timings continue measuring
+only their own jobs; completion notifications follow the final acknowledgement.
+No Arr API readiness polling or container/SSH privileges are added to Guard.
+Upgrade both host helpers outside active maintenance.

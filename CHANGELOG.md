@@ -3,6 +3,43 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.1 - 12.01.2026
+
+### Added
+
+- Media array available space after uptime in the polling card, using the cached
+  downloads filesystem check and the format `Media Array: 3.2 TB Free`.
+- Estimated extra USB capacity needed for unmatched backup files, including
+  allocation rounding, the free-space reserve and temporary copy workspace.
+  Count unattempted TV files when movie capacity blocks the TV phase.
+
+- Protected visible-tab heartbeats with bounded, expiring multi-viewer leases for
+  USB monitoring; hiding or closing the final tab stops scheduled device queries.
+
+### Changed
+
+- Keep download checks and file processing suspended for 60 seconds after
+  Sonarr/Radarr restart, with a persisted startup grace that survives coordinator
+  interruptions and resets after app restarts or host reboots.
+
+- Run USB power/mount observations once per scheduled minute only while a dashboard
+  is visible. Share one check across all viewers and skip reports/device queries
+  when idle; existing backup, SMART and maintenance schedules remain independent.
+- Compact, equally sized drive tiles show just the drive label and status, with
+  USB observation timestamps below the tiles.
+
+### Fixed
+
+- Prevent early Arr access during startup and avoid stopping restored apps again
+  when resuming an interrupted restoration. Finish acknowledgements and completion
+  notifications wait until the startup grace completes.
+
+- Preserve actual USB observation freshness across unrelated maintenance report
+  publications, preventing cached Unknown states from replacing live results.
+- Read smartctl 7.3 power-only output as well as modern structured JSON, and
+  safely recheck obsolete unsupported-parser caches without waking the drive.
+- Removed unused space beneath drive status text on desktop and mobile.
+
 ## 4.0 - 12.01.2026
 
 ### Added

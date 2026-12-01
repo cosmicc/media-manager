@@ -31,6 +31,8 @@ class MaintenanceTests(unittest.TestCase):
             path.write_text("#!/bin/sh\nexit 0\n")
             path.chmod(0o700)
         self.addCleanup(patch.stopall)
+        # Startup timing is exercised with a virtual clock in test_startup_grace.
+        patch.object(Coordinator, "wait_for_startup", autospec=True).start()
         patch("maintenance.JOBS", {job: str(self.root / job) for job in ("sync", "scrub")}).start()
         # Temporary fixtures need not be root-owned on developer workstations.
         original_lstat = Path.lstat

@@ -423,3 +423,29 @@ validated telemetry before the first maintenance session and writes a separate
 public sidecar. This cannot stop/start apps, modify journals, clear a hold or
 certify restoration. Idle publishers use current settings, while active sessions
 retain their frozen configuration. No registration reset is needed.
+
+USB live monitoring now requires a visible dashboard tab. The media host accepts
+protected viewer heartbeats; OMV checks that demand once per minute through its
+existing SSH channel and skips device queries when nobody is viewing. Scheduled
+backups, verification, required SMART and production-array safety are unaffected.
+Upgrade the app and both host helpers together, media first then OMV, outside
+active maintenance. The first live observation arrives on the next minute tick.
+
+## Extra USB capacity needed (4.1)
+
+When capacity blocks or skips files, progress and the saved backup report include
+`capacity_shortfall`: remaining file count/logical bytes and estimated additional
+capacity, reserve and scratch bytes. The estimate uses the already scanned source
+and current destination inventories while USB is mounted. Missing or outdated
+movie/TV files count, including TV files not attempted after a movie capacity
+failure. Existing same-path files contribute only their conservative reclaimable
+allocation; shared hardlinks are not credited. No future deletion or eviction is
+assumed.
+
+The calculation follows normal copy order, budgets each rounded allocation and
+8-MiB copy headroom plus staging scratch, and preserves the desired reserve after
+copying. Shared/reflink extents, filesystem metadata and later library changes can
+change the true requirement, so the UI explicitly labels this an estimate. It
+does not change copying, deletion, eviction or reserve policy. No new disk scan
+runs from HTTP/status publication or after standby. Older saved reports do not
+gain invented values; the estimate appears after a new backup with omissions.

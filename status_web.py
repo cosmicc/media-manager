@@ -1,9 +1,9 @@
-"""Restricted status HTTP server with archive-only bookkeeping requests.
+"""Restricted status HTTP server with archival and USB viewer heartbeats.
 
 Nginx provides TLS and authentication. A source-address allowlist restricts the
 backend independently of forwarded headers. HTTP handlers only serve packaged
-assets, cached observations and current bookkeeping. The sole POST route queues
-archive requests; handlers never initiate diagnostics, cleanup or active-record edits.
+assets, cached observations and current bookkeeping. POST routes queue archive
+requests or renew a bounded viewer lease; handlers never query devices or run jobs.
 """
 from __future__ import annotations
 
@@ -26,6 +26,38 @@ from urllib.parse import urlsplit
 ASSETS = Path(__file__).with_name("web")
 REFRESH_SECONDS = 60
 STALE_SECONDS = 180
+
+
+class UsbViewers:
+    """Bound visible-tab leases; one tab leaving cannot cancel other viewers.
+
+    Only an aggregate expiry is written to the host-readable sidecar. Viewer
+    identifiers stay in memory and have no connection to maintenance identities.
+    """
+
+    def __init__(self, state_db: Path | None):
+        self.state_db = state_db
+        self.lock = threading.Lock()
+        self.viewers: dict[str, float] = {}
+
+    def update(self, viewer: str, visible: bool) -> None:
+        """Persist a short server-timed lease without touching maintenance state."""
+        from maintenance import atomic_json, USB_VIEW_LEASE_SECONDS, USB_VIEW_LEASE_FILE
+        if self.state_db is None:
+            raise OSError('Viewer status storage unavailable')
+        with self.lock:
+            now = time.monotonic()
+            self.viewers = {key: expiry for key, expiry in self.viewers.items() if expiry > now}
+            if visible:
+                if viewer not in self.viewers and len(self.viewers) >= 64:
+                    raise ValueError('Too many active dashboard viewers')
+                self.viewers[viewer] = now + USB_VIEW_LEASE_SECONDS
+            else:
+                self.viewers.pop(viewer, None)
+            wall = time.time()
+            remaining = max(self.viewers.values(), default=now) - now
+            atomic_json(self.state_db.parent / USB_VIEW_LEASE_FILE,
+                        {'updated_at': wall, 'expires_at': wall + remaining}, 0o644)
 
 
 def canonical_origin(value: str, *, allow_root_path: bool = False) -> str:
@@ -152,6 +184,7 @@ class StatusServer(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(8)
         self.state_db = state_db
         self.csrf_token = secrets.token_urlsafe(32)
+        self.usb_viewers = UsbViewers(state_db)
         self.public_origin = canonical_origin(public_origin, allow_root_path=True) if public_origin else None
         self.assets = {route: (ASSETS / filename).read_bytes() for route, filename in
                        (("/", "index.html"), ("/app.css", "app.css"), ("/app.js", "app.js"), ("/icon.svg", "icon.svg"))}
@@ -180,7 +213,7 @@ class StatusServer(ThreadingHTTPServer):
 
 
 class StatusHandler(BaseHTTPRequestHandler):
-    """Serve fixed status routes and a protected, queue-only archival action."""
+    """Serve fixed status routes and protected archival/viewer-demand actions."""
 
     server_version = "media-manager"
     sys_version = ""
@@ -227,6 +260,7 @@ class StatusHandler(BaseHTTPRequestHandler):
         if route == "/api/status":
             payload = self.server.cache.read()
             payload["csrf_token"] = self.server.csrf_token
+            payload['usb_monitor'] = {'viewer_required': True, 'heartbeat_seconds': 20}
             from guard import removal_reference
             payload["removal_rules"] = removal_reference()
             if self.server.state_db is not None:
@@ -263,14 +297,14 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.respond(404, "text/plain; charset=utf-8", b"Not found\n")
 
     def do_POST(self) -> None:
-        """Queue archive-only work after source, origin, token and body checks."""
+        """Queue archival or renew UI demand after source/origin/token checks."""
         from records import enqueue
 
         address = ipaddress.ip_address(self.client_address[0])
         if not any(address in network for network in self.server.allowed_clients):
             self.respond(403, "text/plain", b"Proxy address not allowed\n")
             return
-        if self.path != "/api/forget":
+        if self.path not in ("/api/forget", "/api/usb-viewing"):
             self.respond(404, "text/plain", b"Not found\n")
             return
         try:
@@ -283,11 +317,13 @@ class StatusHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             origin_allowed = False
         if not origin_allowed:
-            self.respond(403, "text/plain", b"Archive origin mismatch. Preserve the original Host at Nginx or set STATUS_PUBLIC_ORIGIN to this page's origin and recreate the container. Forwarded headers are not trusted.\n")
+            label = 'USB monitor' if self.path == '/api/usb-viewing' else 'Archive'
+            self.respond(403, "text/plain", (label + " origin mismatch. Preserve the original Host at Nginx or set STATUS_PUBLIC_ORIGIN to this page's origin and recreate the container. Forwarded headers are not trusted.\n").encode())
             return
         token = self.headers.get("X-CSRF-Token", "")
         if not token.isascii() or not secrets.compare_digest(token, self.server.csrf_token):
-            self.respond(403, "text/plain", b"Archive action token expired or invalid; refresh the page and try again.\n")
+            label = 'USB monitor' if self.path == '/api/usb-viewing' else 'Archive'
+            self.respond(403, "text/plain", (label + " action token expired or invalid; refresh the page and try again.\n").encode())
             return
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json" or self.headers.get("Transfer-Encoding"):
             self.respond(415, "text/plain", b"A JSON request is required\n")
@@ -300,6 +336,15 @@ class StatusHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 1024:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(size))
+            if self.path == '/api/usb-viewing':
+                if (not isinstance(payload, dict) or set(payload) != {'viewer', 'visible'}
+                        or not isinstance(payload['viewer'], str)
+                        or not re.fullmatch(r'[0-9a-f]{32}', payload['viewer'])
+                        or type(payload['visible']) is not bool):
+                    raise ValueError('Invalid dashboard viewer heartbeat')
+                self.server.usb_viewers.update(payload['viewer'], payload['visible'])
+                self.respond(200, 'application/json', b'{"ok":true}')
+                return
             if (not isinstance(payload, dict) or set(payload) != {"record_id", "revision"}
                     or not isinstance(payload["record_id"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", payload["record_id"])
                     or not isinstance(payload["revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", payload["revision"])):
@@ -315,7 +360,9 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.respond(409, "text/plain; charset=utf-8", private_text(message).encode())
             return
         except (OSError, sqlite3.Error):
-            self.respond(503, "text/plain", b"Bookkeeping queue unavailable; try again after polling recovers\n")
+            message = (b'USB viewer heartbeat unavailable; retrying automatically\n' if self.path == '/api/usb-viewing'
+                       else b"Bookkeeping queue unavailable; try again after polling recovers\n")
+            self.respond(503, "text/plain", message)
             return
         self.respond(202, "application/json", json.dumps({"request_id": request_id, "message": "Queued; no files or torrents will be deleted"}).encode())
 

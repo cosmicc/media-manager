@@ -285,20 +285,42 @@ def parse_probe(result) -> str:
         data = json.loads(result.stdout)
     except (ValueError, TypeError):
         data = {}
-    name = str(data.get("power_mode", {}).get("name", "")).upper()
+    if not isinstance(data, dict):
+        return "failed"
+    details = data.get("smartctl") or {}
+    if not isinstance(details, dict):
+        return "failed"
+    mode = data.get("power_mode") or {}
+    if not isinstance(mode, dict):
+        return "failed"
+    names = {str(mode["name"]).upper()} if isinstance(mode.get("name"), str) else set()
+    # smartctl 7.3 predates power_mode JSON fields. -j=o includes its original
+    # power-only output without adding any device command. Accept exact native
+    # lines and matching exit status, never infer standby from exit code alone.
+    output = details.get("output", [])
+    messages = details.get("messages", [])
+    if not isinstance(output, list) or not isinstance(messages, list):
+        return "failed"
+    lines = [line for line in output if isinstance(line, str)]
+    lines += [item["string"] for item in messages if isinstance(item, dict) and isinstance(item.get("string"), str)]
+    for line in lines:
+        match = re.fullmatch(r"Device is in (STANDBY(?:_[YZ])?|IDLE(?:_[ABC])?|ACTIVE or IDLE) mode(?:, exit\((\d+)\))?", line.strip())
+        if match:
+            if match[2] is not None and int(match[2]) != result.returncode:
+                return "failed"
+            names.add(match[1].upper())
+    if len(names) > 1:
+        return "failed"
+    name = next(iter(names), "")
     if result.returncode == 3 and name in ("STANDBY", "STANDBY_Y", "STANDBY_Z"):
         return "standby"
-    if result.returncode == 0 and name.startswith("IDLE"):
+    if result.returncode == 0 and name in ("IDLE", "IDLE_A", "IDLE_B", "IDLE_C"):
         return "idle"
-    if result.returncode == 0 and name.startswith("ACTIVE"):
+    if result.returncode == 0 and name in ("ACTIVE", "ACTIVE OR IDLE", "ACTIVE_NV_UP"):
         return "active"
     if result.returncode == 0:
-        return "unsupported"  # Successful command without usable power evidence cannot certify non-waking checks.
-    messages = " ".join(
-        str(item.get("string", ""))
-        for item in data.get("smartctl", {}).get("messages", [])
-    ).lower()
-    messages += " " + str(result.stderr).lower()
+        return "unsupported"
+    messages = " ".join(lines).lower() + " " + str(result.stderr).lower()
     if any(
         term in messages
         for term in (
@@ -339,10 +361,10 @@ def live_observation(config: dict) -> dict:
         if not config.get("smart_device_type"):
             observed["last_error"] = "device_type_required"
             return observed
-        if saved(config).get("probe_result") == "unsupported":
+        if saved(config).get("probe_result") == "unsupported" and saved(config).get("probe_format") == 2:
             observed.update(probe_result="unsupported", last_error="probe_unsupported")
             return observed
-        result = cmd("smartctl", "-j", "-n", "standby,3,5", "-d",
+        result = cmd("smartctl", "-j=o", "-n", "standby,3,5", "-d",
                      config["smart_device_type"], disk.device,
                      timeout=min(20, policy(config)["command_timeout_seconds"]))
         unchanged(config, disk)
@@ -389,12 +411,12 @@ def probe(config: dict, *, retest=False) -> dict:
             probe_result="unsupported",
             last_error="device_type_required",
         )
-    if record.get("probe_result") == "unsupported" and not retest:
+    if record.get("probe_result") == "unsupported" and record.get("probe_format") == 2 and not retest:
         return save(config, connected=True, mounted=mounted(config))
     try:
         result = cmd(
             "smartctl",
-            "-j",
+            "-j=o",
             "-n",
             "standby,3,5",
             "-d",
@@ -410,6 +432,7 @@ def probe(config: dict, *, retest=False) -> dict:
             mounted=mounted(config),
             power_state=state if state in ("active", "idle", "standby") else "unknown",
             probe_result=state,
+            probe_format=2,
             last_error=(
                 None if state in ("active", "idle", "standby") else "probe_" + state
             ),
