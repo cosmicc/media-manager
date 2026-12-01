@@ -867,3 +867,19 @@ No filenames or inventory paths cross this channel, and HTTP/status reads never
 query USB or recompute inventories. Legacy reports omit the estimate until a new
 backup observes capacity omissions. Run tests/test_backup_capacity.py, backup
 engine/control/power/protocol tests and the full release checks.
+
+## Viewer-gated array space (v4.1 rerelease)
+
+`status_web.MediaArraySpaceCache` shares the existing 45-second visible-tab lease
+with the USB observer. Its independent thread wakes on calendar minutes, attempts
+at most once per minute and runs only a bounded `status_report.py --space` child.
+The child uses the configured GUARD_DOWNLOAD_ROOT and descriptor-based nofollow
+`fstatvfs`; no API, directory writes or new credentials. HTTP only reads this cache.
+Preserve last values and mark their independent freshness, including query errors.
+Normal daemon diagnostics use `--collect-no-download-space`: retain capability
+checks but skip download/cleanup-alias capacity reads. State checks remain intact.
+Reuse cached capacity in Drive access without mutating the diagnostic snapshot;
+never silently substitute state/USB capacity. Legacy manual --collect/--drive
+retain their default behavior. Run tests/test_viewer_space.py, status/viewer
+tests and full release checks. Explicit same-version reissues follow the guarded
+tag/release replacement procedure in docs/releasing.md.

@@ -24,3 +24,21 @@ The repository is `cosmicc/media-manager`; use two-part versions such as `3.0`.
 
 Publishing a release does not authorize deploying to either production host.
 Never reset journals or claim fixture tests validate real disks, NFS or SMART.
+
+## Explicit same-version rerelease
+
+Use only when the user explicitly asks to replace an already published version.
+Keep VERSION and version metadata unchanged; amend the existing changelog entry.
+Record the current release ID, target and remote tag object SHA before changes.
+Preserve the existing release and its assets; retain the old merge in main history.
+
+Create/merge a PR after exact-head checks, verify main Tests, then dispatch the
+Publish release workflow on main and verify its tests. Its existing-release branch
+intentionally leaves publication unchanged. After success, update the remote tag
+to the exact new merge with `git push --force-with-lease=refs/tags/vVERSION:OLD_SHA
+origin NEW_SHA:refs/tags/vVERSION`. A changed remote tag must refuse the update.
+Update that existing GitHub Release's target, changelog notes and Latest flag with
+`gh release edit`, using `--verify-tag`. Do not delete/recreate the release or use
+an unconditional force push. Refresh the local tag explicitly and repeat all
+tag, release-ID/target, stable Latest and source-archive file/mode checks. A green
+workflow with “release already exists” alone is not evidence of a rerelease.

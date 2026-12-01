@@ -91,7 +91,7 @@ function size(bytes) {
 function renderArrayFreeSpace(data) {
   // The operator's media array shares the downloads filesystem. Select its
   // original cached observation, never sum cleanup aliases or include state/USB.
-  const drive = data.drives?.find(item => item.name === "Downloads mapping / free space");
+  const drive = data.media_array_space ?? data.drives?.find(item => item.name === "Downloads mapping / free space");
   const label = $("array-free-space");
   if (drive?.ok !== true || !Number.isFinite(drive.free_bytes) || drive.free_bytes < 0) {
     label.textContent = "Media Array: Unavailable";
@@ -102,10 +102,12 @@ function renderArrayFreeSpace(data) {
   const bytes = drive.free_bytes;
   const [unit, scale] = [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3], ["B", 1]]
     .find(([, minimum]) => bytes >= minimum) || ["B", 1];
-  const stale = data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180;
+  const stale = data.media_array_space ? data.media_array_space.stale === true
+    : data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180;
   label.textContent = `Media Array: ${unit === "B" ? bytes : (bytes / scale).toFixed(1)} ${unit} Free${stale ? " · stale" : ""}`;
   label.className = stale ? "warn" : "";
-  label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (decimal units).`;
+  label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (decimal units). Checked every minute while a dashboard tab is visible.`;
+  if (Number.isFinite(drive.observed_at)) label.title += ` Observed: ${fullTimestamp(new Date(drive.observed_at * 1000))}.`;
 }
 function stateText(text, state) {
   const span = node("span", undefined, state);
@@ -560,7 +562,7 @@ function renderDrives(drives) {
       const total = Math.min(...capacities.map(drive => drive.total_bytes));
       const free = Math.max(0, Math.min(total, ...capacities.map(drive => drive.free_bytes)));
       const label = node("div", undefined, "capacity-label");
-      label.append(node("span", "Available space (observed)"), node("span", `${size(free)} free / ${size(total)}`));
+      label.append(node("span", capacities.some(drive => drive.space_stale) ? "Available space (last known · stale)" : "Available space (observed)"), node("span", `${size(free)} free / ${size(total)}`));
       const meter = node("meter"); meter.min = 0; meter.max = total; meter.value = free;
       meter.setAttribute("aria-label", title + " available space"); section.append(label, meter);
     }

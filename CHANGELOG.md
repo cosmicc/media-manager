@@ -18,6 +18,10 @@ notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
 ### Changed
 
+- Media-array free-space monitoring now shares the USB monitors' visible-tab
+  lease and once-per-calendar-minute schedule. Pause capacity queries with no
+  visible viewers and reuse the reading in Drive access.
+
 - Keep download checks and file processing suspended for 60 seconds after
   Sonarr/Radarr restart, with a persisted startup grace that survives coordinator
   interruptions and resets after app restarts or host reboots.

@@ -208,7 +208,8 @@ Drive capability checks exercise the four cleanup folders using
 unique probe files; writable aliases require `compose.orphans.yaml`.
 
 The polling card shows media array free space beside uptime, using the cached
-downloads filesystem check. After a capacity-limited backup, the backup card
+downloads filesystem check. Its once-per-minute updates run only while a
+dashboard tab is visible, like USB mount/power monitoring. After a capacity-limited backup, the backup card
 shows the estimated extra USB space needed, including reserve and copy workspace.
 
 Compact, equally sized USB power and mount tiles refresh from a non-waking OMV check every minute
