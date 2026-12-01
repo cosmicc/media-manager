@@ -409,8 +409,8 @@ The compact tiles and below-tile timestamps remain unchanged.
 
 ## Polling-card free space
 
-The polling card immediately after uptime displays the media array's available space from
-the original `Downloads mapping / free space` observation. The operator confirms
+The polling card immediately after uptime displays the media array's available space
+from a dedicated viewer-gated read of the configured downloads filesystem. The operator confirms
 this filesystem is the same as the media array. Never sum cleanup aliases or
 substitute state/USB capacity. Use decimal units (for example, `Media Array: 3.2 TB Free`),
 retain genuine zero, mark cached stale values and show unavailable when the check
@@ -432,3 +432,20 @@ any missing progress percentage/ETA. Saved results remain available after standb
 and during later verification; old reports without these measurements omit them.
 The UI labels it as an estimate from the last backup inventory, not a live source
 scan or guarantee of filesystem allocation/reclaim.
+
+## Shared visible-viewer schedule for free space
+
+The media-array space cache uses the same short visible-tab lease as USB mount
+and power monitoring. A separate background thread attempts one read per calendar
+minute while the lease is active. Hiding/closing the last tab stops further
+attempts; abrupt browser loss expires after 45 seconds. Existing in-flight reads
+may finish. The next active-view minute refreshes stale data. No click/GET/POST
+waits for storage or launches the query synchronously.
+
+`--space` only opens the configured downloads directory without following links
+and reads filesystem capacity, with a ten-second child timeout. Other diagnostics
+continue independently; their daemon collection omits capacity reads for the
+download mapping and cleanup aliases. State capability/space checks are unchanged.
+Drive access reuses the independent cached reading. Browser freshness comes from
+this observation, not the unrelated service/diagnostic cache timestamp. Legacy
+manual diagnostics retain explicit full-space collection.

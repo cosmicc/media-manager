@@ -124,6 +124,70 @@ def polling_status() -> dict:
         return {"healthy": False, "age_seconds": None}
 
 
+class MediaArraySpaceCache:
+    """Collect capacity once per visible-viewer minute, independently of diagnostics.
+
+    HTTP only reads this cache. It shares the exact expiring demand hint used by
+    OMV's USB observer and never starts an API call, write test or maintenance job.
+    """
+
+    def __init__(self, state_db: Path | None):
+        self.state_db = state_db
+        self.lock = threading.Lock()
+        self.collect_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.last_minute = None
+        self.snapshot = None
+        self.failed = False
+
+    def collect_once(self) -> None:
+        """Skip idle/duplicate attempts and bound a read-only filesystem child."""
+        from maintenance import usb_viewers_active
+        if self.state_db is None or not self.collect_lock.acquire(blocking=False):
+            return
+        try:
+            minute = int(time.time() // REFRESH_SECONDS)
+            if self.last_minute == minute or not usb_viewers_active(self.state_db.parent):
+                return
+            self.last_minute = minute
+            try:
+                result = subprocess.run([sys.executable, str(Path(__file__).with_name('status_report.py')), '--space'],
+                                        capture_output=True, text=True, timeout=10, check=True)
+                if len(result.stdout) > 2048:
+                    raise ValueError('Oversized space observation')
+                data = json.loads(result.stdout)
+                if (not isinstance(data, dict) or set(data) != {'ok', 'free_bytes', 'total_bytes', 'observed_at'}
+                        or data['ok'] is not True
+                        or any(type(data[key]) is not int or not 0 <= data[key] <= 10**18
+                               for key in ('free_bytes', 'total_bytes'))
+                        or data['free_bytes'] > data['total_bytes']
+                        or type(data['observed_at']) not in (int, float)
+                        or not math.isfinite(data['observed_at']) or not 0 < data['observed_at'] <= 10**12):
+                    raise ValueError('Invalid space observation')
+                with self.lock:
+                    self.snapshot, self.failed = data, False
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                with self.lock:
+                    self.failed = True
+        finally:
+            self.collect_lock.release()
+
+    def run(self) -> None:
+        """Wake on calendar minutes like the OMV USB cron, never from HTTP."""
+        while not self.stop.wait(max(0.05, REFRESH_SECONDS - time.time() % REFRESH_SECONDS)):
+            self.collect_once()
+
+    def read(self) -> dict:
+        """Preserve last-known values while exposing their independent freshness."""
+        with self.lock:
+            data = dict(self.snapshot) if self.snapshot else {'ok': False}
+            failed = self.failed
+        at = data.get('observed_at')
+        age = time.time() - at if at is not None else None
+        data['stale'] = failed or age is None or age < -30 or age > 150
+        return data
+
+
 class StatusCache:
     """Publish atomic snapshots collected independently of Guard's poll loop."""
 
@@ -136,7 +200,7 @@ class StatusCache:
     def collect_once(self) -> None:
         """Bound an entire diagnostic pass, preserving older observations on failure."""
         try:
-            result = subprocess.run([sys.executable, str(Path(__file__).with_name("status_report.py")), "--collect"],
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("status_report.py")), "--collect-no-download-space"],
                                     capture_output=True, text=True, timeout=120, check=True)
             if len(result.stdout) > 2 * 1024 * 1024:
                 raise ValueError("oversized snapshot")
@@ -185,10 +249,16 @@ class StatusServer(ThreadingHTTPServer):
         self.state_db = state_db
         self.csrf_token = secrets.token_urlsafe(32)
         self.usb_viewers = UsbViewers(state_db)
+        self.media_array_space = MediaArraySpaceCache(state_db)
         self.public_origin = canonical_origin(public_origin, allow_root_path=True) if public_origin else None
         self.assets = {route: (ASSETS / filename).read_bytes() for route, filename in
                        (("/", "index.html"), ("/app.css", "app.css"), ("/app.js", "app.js"), ("/icon.svg", "icon.svg"))}
         super().__init__(address, StatusHandler)
+
+    def server_close(self) -> None:
+        """Stop the independent capacity scheduler when this listener closes."""
+        self.media_array_space.stop.set()
+        super().server_close()
 
     def process_request(self, request, client_address) -> None:
         """Reject excess connections without allocating unbounded threads."""
@@ -261,6 +331,15 @@ class StatusHandler(BaseHTTPRequestHandler):
             payload = self.server.cache.read()
             payload["csrf_token"] = self.server.csrf_token
             payload['usb_monitor'] = {'viewer_required': True, 'heartbeat_seconds': 20}
+            payload['media_array_space'] = self.server.media_array_space.read()
+            space = payload['media_array_space']
+            if space.get('ok'):
+                # Reuse the same observation in Drive access without modifying
+                # the diagnostic cache or collecting space for duplicate aliases.
+                payload['drives'] = [dict(row, free_bytes=space['free_bytes'], total_bytes=space['total_bytes'],
+                                          space_observed_at=space['observed_at'], space_stale=space['stale'])
+                                     if row.get('name') == 'Downloads mapping / free space' else row
+                                     for row in payload.get('drives', [])]
             from guard import removal_reference
             payload["removal_rules"] = removal_reference()
             if self.server.state_db is not None:
@@ -378,4 +457,5 @@ def start_status_server() -> StatusServer | None:
                           public_origin=settings.public_origin)
     threading.Thread(target=server.serve_forever, name="status-http", daemon=True).start()
     threading.Thread(target=cache.run, name="status-collector", daemon=True).start()
+    threading.Thread(target=server.media_array_space.run, name='media-array-space', daemon=True).start()
     return server

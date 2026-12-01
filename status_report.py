@@ -273,7 +273,7 @@ def directory_fd(path: Path):
         os.close(descriptor)
 
 
-def probe_drive(path: Path, write: bool = False, match: Path | None = None) -> dict:
+def probe_drive(path: Path, write: bool = False, match: Path | None = None, *, include_space: bool = True) -> dict:
     """Exercise listing/statvfs and optionally a unique create/read/remove test.
 
     Only our exclusively created test file is removed. Completed write probes also
@@ -289,9 +289,11 @@ def probe_drive(path: Path, write: bool = False, match: Path | None = None) -> d
                         raise DiagnosticError("cleanup alias does not match its download directory")
             with os.scandir(directory) as entries:
                 next(entries, None)
-            usage = os.fstatvfs(directory)
-            free = usage.f_bavail * usage.f_frsize
-            total = usage.f_blocks * usage.f_frsize
+            capacity = {}
+            if include_space:
+                usage = os.fstatvfs(directory)
+                capacity = {'free_bytes': usage.f_bavail * usage.f_frsize,
+                            'total_bytes': usage.f_blocks * usage.f_frsize}
             writable = "not tested (read-only check)"
             if write:
                 name = ".torrent-guard-status-" + uuid.uuid4().hex
@@ -320,18 +322,21 @@ def probe_drive(path: Path, write: bool = False, match: Path | None = None) -> d
                 writable = "create/write/fsync/read/remove OK"
             return {"ok": True, "filesystem_id": filesystem_id, "readable": True,
                     "write_tested": write, "delete_tested": write,
-                    "delete_confirmed": write, "free_bytes": free,
-                    "total_bytes": total, "detail": "Read/list OK; write: " + writable}
+                    "delete_confirmed": write, **capacity,
+                    "detail": "Read/list OK; write: " + writable}
         except (OSError, ValueError, DiagnosticError) as exc:
             # This identifies the checked filesystem, never authorizes any write.
             exc.filesystem_id = filesystem_id
             raise
 
 
-def check_drive(path: Path, write: bool = False, match: Path | None = None) -> dict:
+def check_drive(path: Path, write: bool = False, match: Path | None = None, *, include_space: bool = True) -> dict:
     """Isolate slow filesystem probes from the report, with a 10-second limit."""
+    arguments = [str(path), write, str(match) if match else None]
+    if not include_space:
+        arguments.append(False)
     result = subprocess.run([sys.executable, str(Path(__file__).absolute()),
-                             "--drive", json.dumps([str(path), write, str(match) if match else None])],
+                             "--drive", json.dumps(arguments)],
                             capture_output=True, text=True, timeout=10, check=False)
     if result.returncode:
         # Preserve a bounded identity/status pair from a probe that opened its
@@ -412,7 +417,7 @@ def journal_data(path: Path, names: dict) -> dict:
         return {"available": True, "counts": counts, "pending": pending, "holds": holds, "orphan_holds": orphan_holds}
 
 
-def collect_status() -> dict:
+def collect_status(*, include_download_space: bool = True) -> dict:
     """Collect bounded diagnostics in an isolated process, never on an HTTP request."""
     from guard import ApiError, Config, Http, Qbit, VERSION, torrent_app
 
@@ -478,7 +483,8 @@ def collect_status() -> dict:
         drive = {"name": name, "path": private_text(str(path)), "ok": False,
                  "required_capability": "read/write/delete" if write else "read/list/space"}
         try:
-            observation = check_drive(path, write, match)
+            options = {'include_space': False} if not include_download_space and name != 'State' else {}
+            observation = check_drive(path, write, match, **options)
             drive.update(observation, ok=observation.get("ok", True))
         except Exception as exc:
             drive["detail"] = public_error(exc)
@@ -497,13 +503,27 @@ def collect_status() -> dict:
     return result
 
 
+def media_array_space(path: Path) -> dict:
+    """Read only available capacity through a nofollow directory descriptor."""
+    with directory_fd(path) as descriptor:
+        usage = os.fstatvfs(descriptor)
+        return {'ok': True, 'free_bytes': usage.f_bavail * usage.f_frsize,
+                'total_bytes': usage.f_blocks * usage.f_frsize, 'observed_at': time.time()}
+
+
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "--collect":
-            print(json.dumps(collect_status(), allow_nan=False))
+        if sys.argv[1] in ("--collect", "--collect-no-download-space"):
+            print(json.dumps(collect_status(include_download_space=sys.argv[1] == '--collect'), allow_nan=False))
+        elif sys.argv[1] == '--space':
+            print(json.dumps(media_array_space(Path(os.getenv('GUARD_DOWNLOAD_ROOT', '/downloads'))), allow_nan=False))
         elif sys.argv[1] == "--drive":
-            location, writable, expected = json.loads(sys.argv[2])
-            print(json.dumps(probe_drive(Path(location), writable, Path(expected) if expected else None)))
+            arguments = json.loads(sys.argv[2])
+            location, writable, expected = arguments[:3]
+            include_space = arguments[3] if len(arguments) == 4 else True
+            if type(include_space) is not bool:
+                raise ValueError('Invalid capacity probe option')
+            print(json.dumps(probe_drive(Path(location), writable, Path(expected) if expected else None, include_space=include_space)))
         else:
             raise SystemExit(2)
     except (DiagnosticError, OSError) as exc:
