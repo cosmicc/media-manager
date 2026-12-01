@@ -27,7 +27,7 @@ setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#web-status-page).
 - Only qBittorrent authentication uses POST. Other checks use GET; never invoke
   stop, blocklist, deletion, ffprobe or full Arr history scans from monitoring.
 - Keep history at `<STATE_DB>.status.sqlite3`. The additive `activity` table
-  retains up to 100 emitted decisions, not a synthetic torrent processing ledger.
+  retains up to 100 emitted decisions within 30 days, not a synthetic torrent processing ledger.
   Preserve v1.6 tables/events and handle an older history lacking this table.
   Retain seven days of metric events and 1,000 issue events per severity. Counts are
   exact rolling emitted-event totals, overlap and include dry-run candidates;
@@ -147,7 +147,7 @@ Confirm the exact probe name is absent after unlink and never unlink a replaceme
 
 ## Paginated monitoring (v2.0)
 
-Retain and return at most 100 recent decisions; render ten per page with First,
+Retain and return at most 100 recent decisions within 30 days; render five per page with First,
 Backward, Forward and Last controls. Navigation is browser-only over cached
 history, makes no API calls, and preserves the page number through refresh.
 Clamp the page when history shrinks; empty/unavailable/single-page states disable
@@ -160,7 +160,7 @@ exclude future timestamps. Preserve the per-severity visibility cap and the
 independent rolling metrics/audit retention. Refilter cached issue timestamps in
 the browser so an aging/stale snapshot cannot display out-of-window records.
 Test exact time boundaries, future rows, retention/restart ordering, all four
-controls, page preservation/clamping, zero/one/partial/ten-page history, safe text
+controls, page preservation/clamping, zero/one/partial/twenty-page history, safe text
 rendering, desktop/mobile overflow and console/CSP health.
 
 ## Warning groups (v2.2)
@@ -267,3 +267,44 @@ No configuration, new schedule, privileges or mounts are required.
 Validate `tests/test_snapraid_dashboard.py`, maintenance/protocol tests, status
 HTTP tests and the full root suite. Browser-check desktop/mobile order, tints,
 missing/incomplete/stale observations, malicious text, refresh and pagination.
+
+## Dashboard refinements (v3.5)
+
+The visible title is **Media Manager**, its description is **Download Protection
+& Media Management**, and the policy panel is **Download Removal Rules**.
+Internal repository/container/logger/HTTP identities remain unchanged.
+
+Drive probes publish `filesystem_id` from `fstat` of the already-opened directory.
+A capability failure after opening carries this same observed identity, but
+keeps `ok=false`; an unopened/unidentified path cannot be grouped. The browser
+combines equal identities into one logical-medium entry, shows capacity once
+(minimum observed free and total values for quotas/intervening writes), and
+keeps per-folder results in an expandable list. Any failed member marks the group
+failed. All configured scope probes still run independently. Grouping never
+implies shared permissions or authorizes cleanup; capacity/path similarity is
+insufficient. The HTTP path still cannot initiate probes, including identity checks.
+
+Each warning/error is a native details/summary disclosure, closed by default,
+with a top-right chevron and visible severity, title and observation time. Its
+fields expand independently through mouse or keyboard input. Refresh/page changes
+retain open state keyed by exact severity/message, bounded by current issue groups;
+expired groups clear their state. Warning pagination remains ten groups per page.
+
+Recent downloads use five rows per page, retaining the existing 100-decision cap.
+Backend queries and browser cached-data filtering both enforce the inclusive last
+30 days and exclude future timestamps. Logging prunes expired activity at startup
+and at ordinary prune intervals; HTTP reads never prune/write. Preserve private
+audit history, metric/issue retention and the absence of synthetic backfill.
+Keep First/Backward/Forward/Last correct after expiry/shrink, refresh and zero rows.
+
+Pre-sync scan counts hide `equal` and numeric zero values, capitalize each
+remaining label and put each on a separate line. No changes recorded means an
+available observation with no remaining positive change counts; missing scan
+observations remain Unavailable. Raw numeric policy evidence stays unchanged.
+
+Validate real temporary-file identities and failed probes, 30-day boundaries,
+future rows, restart/pruning and no-write reads with tests/test_status_v35.py.
+Browser-check grouped media with mixed permissions/failures, separate unidentified
+media/equal capacities, one capacity per group, warning arrows and keyboard/refresh,
+independent pagers, expiry/clamping, scan empty/unavailable states, hostile strings,
+console/CSP and desktop/mobile layout using disposable observations only.

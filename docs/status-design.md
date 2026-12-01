@@ -62,3 +62,22 @@ no overflow, refresh preserving pagination, disclosure controls, missing/loading
 stale/incomplete data, malicious strings rendered as text and clean console.
 Production SnapRAID/disks were not contacted. Temporary screenshots are QA
 artifacts, not application defaults or release assets.
+
+## v3.5 dashboard validation
+
+The approved navy/cyan palette now accompanies the Media Manager header,
+Download Protection & Media Management description and Download Removal Rules
+panel. Logical-filesystem Drive access groups show capacity once and retain
+independent per-folder checks/failures. Warning/error summaries use top-right
+native disclosure arrows; recent downloads show five rows within thirty days.
+Pre-sync scan changes are capitalized separate lines without equal/zero counts.
+
+Playwright with installed Chromium (Browser plugin unavailable) checked disposable
+fixtures at 1536×1024, 390×844 and 768×844. Verified titles, scan positive/zero/
+unavailable states, filesystem identity grouping, equal capacity on distinct media,
+unidentified media, aggregate/per-folder failure visibility, capacity counts,
+five-row paging through twenty pages, boundary/expired/future data, shrink/clamp,
+refresh preservation, independent ten-group warning paging, arrow clicks,
+keyboard expansion/collapse, inert hostile strings, no overflow and clean
+console/CSP. Screenshots were visually inspected. Production services, disks and
+permissions were not contacted; temporary screenshots remain QA artifacts only.

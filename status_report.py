@@ -22,6 +22,7 @@ from scripts.watch_logs import safe_text
 
 RETENTION = 7 * 86400
 ACTIVITY_LIMIT = 100
+ACTIVITY_WINDOW_SECONDS = 30 * 86400
 ISSUE_WINDOW_SECONDS = 24 * 3600
 ISSUE_EVENT_LIMIT = 1000
 ISSUE_GROUP_LIMIT = 100
@@ -176,6 +177,7 @@ class StatusHistory(logging.Handler):
             CREATE TABLE IF NOT EXISTS issues (at REAL NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
         """)
         self.database.execute("INSERT OR IGNORE INTO metadata VALUES ('since', ?)", (str(time.time()),))
+        self.database.execute("DELETE FROM activity WHERE at < ?", (time.time() - ACTIVITY_WINDOW_SECONDS,))
         self.database.commit()
         self.last_prune = 0.0
         self.last_failure = float("-inf")
@@ -227,6 +229,7 @@ class StatusHistory(logging.Handler):
                     self.database.execute("INSERT OR REPLACE INTO metadata VALUES ('gap', ?)", (str(self.last_failure),))
                 if record.created - self.last_prune >= 60 or record.created < self.last_prune:
                     self.database.execute("DELETE FROM events WHERE at < ?", (record.created - RETENTION,))
+                    self.database.execute("DELETE FROM activity WHERE at < ?", (record.created - ACTIVITY_WINDOW_SECONDS,))
                     self.last_prune = record.created
         except (sqlite3.Error, OSError, ValueError):
             if record.created - self.last_failure >= 60:
@@ -277,45 +280,52 @@ def probe_drive(path: Path, write: bool = False, match: Path | None = None) -> d
     require device/inode equality with the configured read-only completed mapping.
     """
     with directory_fd(path) as directory:
-        if match is not None:
-            with directory_fd(match) as expected:
-                actual_info, expected_info = os.fstat(directory), os.fstat(expected)
-                if (actual_info.st_dev, actual_info.st_ino) != (expected_info.st_dev, expected_info.st_ino):
-                    raise DiagnosticError("cleanup alias does not match its download directory")
-        with os.scandir(directory) as entries:
-            next(entries, None)
-        usage = os.fstatvfs(directory)
-        free = usage.f_bavail * usage.f_frsize
-        total = usage.f_blocks * usage.f_frsize
-        writable = "not tested (read-only check)"
-        if write:
-            name = ".torrent-guard-status-" + uuid.uuid4().hex
-            descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-            try:
-                os.write(descriptor, b"media-manager status probe\n")
-                os.fsync(descriptor)
-                os.lseek(descriptor, 0, os.SEEK_SET)
-                if os.read(descriptor, 64) != b"media-manager status probe\n":
-                    raise DiagnosticError("write probe readback failed")
-            finally:
+        filesystem_id = str(os.fstat(directory).st_dev)
+        try:
+            if match is not None:
+                with directory_fd(match) as expected:
+                    actual_info, expected_info = os.fstat(directory), os.fstat(expected)
+                    if (actual_info.st_dev, actual_info.st_ino) != (expected_info.st_dev, expected_info.st_ino):
+                        raise DiagnosticError("cleanup alias does not match its download directory")
+            with os.scandir(directory) as entries:
+                next(entries, None)
+            usage = os.fstatvfs(directory)
+            free = usage.f_bavail * usage.f_frsize
+            total = usage.f_blocks * usage.f_frsize
+            writable = "not tested (read-only check)"
+            if write:
+                name = ".torrent-guard-status-" + uuid.uuid4().hex
+                descriptor = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
                 try:
-                    # Do not remove a replacement introduced by another process.
-                    saved, current = os.fstat(descriptor), os.stat(name, dir_fd=directory, follow_symlinks=False)
-                    if (saved.st_dev, saved.st_ino) != (current.st_dev, current.st_ino):
-                        raise DiagnosticError("write probe was replaced; retained for review")
-                    os.unlink(name, dir_fd=directory)
-                    try:
-                        os.stat(name, dir_fd=directory, follow_symlinks=False)
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        raise DiagnosticError("probe path reappeared after deletion; replacement retained")
+                    os.write(descriptor, b"media-manager status probe\n")
+                    os.fsync(descriptor)
+                    os.lseek(descriptor, 0, os.SEEK_SET)
+                    if os.read(descriptor, 64) != b"media-manager status probe\n":
+                        raise DiagnosticError("write probe readback failed")
                 finally:
-                    os.close(descriptor)
-            writable = "create/write/fsync/read/remove OK"
-        return {"readable": True, "write_tested": write, "delete_tested": write,
-                "delete_confirmed": write, "free_bytes": free,
-                "total_bytes": total, "detail": "Read/list OK; write: " + writable}
+                    try:
+                        # Do not remove a replacement introduced by another process.
+                        saved, current = os.fstat(descriptor), os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        if (saved.st_dev, saved.st_ino) != (current.st_dev, current.st_ino):
+                            raise DiagnosticError("write probe was replaced; retained for review")
+                        os.unlink(name, dir_fd=directory)
+                        try:
+                            os.stat(name, dir_fd=directory, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise DiagnosticError("probe path reappeared after deletion; replacement retained")
+                    finally:
+                        os.close(descriptor)
+                writable = "create/write/fsync/read/remove OK"
+            return {"ok": True, "filesystem_id": filesystem_id, "readable": True,
+                    "write_tested": write, "delete_tested": write,
+                    "delete_confirmed": write, "free_bytes": free,
+                    "total_bytes": total, "detail": "Read/list OK; write: " + writable}
+        except (OSError, ValueError, DiagnosticError) as exc:
+            # This identifies the checked filesystem, never authorizes any write.
+            exc.filesystem_id = filesystem_id
+            raise
 
 
 def check_drive(path: Path, write: bool = False, match: Path | None = None) -> dict:
@@ -324,8 +334,16 @@ def check_drive(path: Path, write: bool = False, match: Path | None = None) -> d
                              "--drive", json.dumps([str(path), write, str(match) if match else None])],
                             capture_output=True, text=True, timeout=10, check=False)
     if result.returncode:
-        # Child output contains only our fixed diagnostic/OS error descriptions.
-        raise DiagnosticError(result.stdout.strip() or "drive probe failed")
+        # Preserve a bounded identity/status pair from a probe that opened its
+        # directory but failed a capability check. Older/plain failures still fail.
+        try:
+            observation = json.loads(result.stdout)
+        except ValueError:
+            raise DiagnosticError(result.stdout.strip() or "drive probe failed") from None
+        if (not isinstance(observation, dict) or observation.get("ok") is not False
+                or not isinstance(observation.get("detail"), str)):
+            raise DiagnosticError("drive probe failed")
+        return observation
     return json.loads(result.stdout)
 
 
@@ -359,7 +377,8 @@ def history_data(path: Path, now: float) -> dict:
         activity = []
         # v1.6 history remains readable before the daemon's additive migration.
         if database.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").fetchone():
-            for at, decision, message in database.execute("SELECT at, decision, message FROM activity ORDER BY rowid DESC LIMIT ?", (ACTIVITY_LIMIT,)):
+            for at, decision, message in database.execute("SELECT at, decision, message FROM activity WHERE at >= ? AND at <= ? ORDER BY rowid DESC LIMIT ?",
+                    (now - ACTIVITY_WINDOW_SECONDS, now, ACTIVITY_LIMIT)):
                 name = NAME.search(message)
                 activity.append({"at": at, "decision": decision, "name": private_text(name['value'][1:-1] if name else message[:120]),
                                  "detail": private_text(message)})
@@ -457,11 +476,12 @@ def collect_status() -> dict:
         drive = {"name": name, "path": private_text(str(path)), "ok": False,
                  "required_capability": "read/write/delete" if write else "read/list/space"}
         try:
-            drive.update(check_drive(path, write, match), ok=True)
+            observation = check_drive(path, write, match)
+            drive.update(observation, ok=observation.get("ok", True))
         except Exception as exc:
             drive["detail"] = public_error(exc)
-            if path in orphan_aliases:
-                drive["detail"] += "; four-folder write/delete check failed. Ensure compose.orphans.yaml is included, recreate the container and check mount/UID permissions."
+        if not drive["ok"] and path in orphan_aliases:
+            drive["detail"] += "; four-folder write/delete check failed. Ensure compose.orphans.yaml is included, recreate the container and check mount/UID permissions."
         result["drives"].append(drive)
     try:
         result["history"] = history_data(history_path(config.state_db), time.time())
@@ -484,11 +504,12 @@ if __name__ == "__main__":
             print(json.dumps(probe_drive(Path(location), writable, Path(expected) if expected else None)))
         else:
             raise SystemExit(2)
-    except DiagnosticError as exc:
-        print(str(exc))
-        raise SystemExit(1)
-    except OSError as exc:
-        print(os.strerror(exc.errno) if exc.errno else "Filesystem operation failed")
+    except (DiagnosticError, OSError) as exc:
+        observation = {"ok": False, "detail": public_error(exc)}
+        identity = getattr(exc, "filesystem_id", None)
+        if identity is not None:
+            observation["filesystem_id"] = identity
+        print(json.dumps(observation))
         raise SystemExit(1)
     except (ValueError, TypeError, IndexError):
         raise SystemExit(1)

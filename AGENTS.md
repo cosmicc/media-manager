@@ -606,12 +606,28 @@ Keep probe isolation/timeouts and the same-UID/root concurrency limitation.
 
 ### Monitoring pagination and issue window (v2.0)
 
-Keep at most 100 recent emitted decisions, ten rows per page. First/Backward/
+Keep at most 100 recent emitted decisions within 30 days, five rows per page. First/Backward/
 Forward/Last only navigate cached browser data; preserve valid page selection
 on refresh and clamp it when fewer rows remain. Backend and browser both enforce
 the last-24-hour warning/error display window, excluding future events without
 changing rolling metrics or private audit retention. Follow docs/status-web.md
 and reuse the approved palette and spacing; browser-test all navigation states.
+
+### Dashboard presentation (v3.5)
+
+The visible web identity is Media Manager / Download Protection & Media Management;
+repository, container, logger and HTTP identities stay media-manager. Use Download
+Removal Rules for the policy panel. Pre-sync scan display omits equal/zero counts
+and renders capitalized labels on separate lines; do not alter policy evidence.
+Group Drive access only by filesystem identity from the exact opened probe
+(st_dev), never matching capacities or path names. Keep every independent scope
+probe and failure; show capacity once, using minimum observed free/total values.
+Unknown identity remains separate; grouping cannot authorize operations. Read
+[status workflow](docs/status-web.md#dashboard-refinements-v35) and run
+`tests/test_status_v35.py` plus root checks. Native warning/error disclosures start
+closed, retain expansion across refresh and keep ten groups per page. Only recent
+downloads use five per page. Enforce the inclusive 30-day window and exclude future
+activity in backend/browser; prune only the monitoring activity table, never audits.
 
 ### Warning cards and quarantine diagnostics (v2.2)
 

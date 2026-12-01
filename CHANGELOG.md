@@ -3,6 +3,32 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.5 - 11.30.2026
+
+### Added
+
+- Group Drive access folders on the same observed logical filesystem with one
+  capacity display, retaining all per-folder capability checks and visible failures.
+- Collapsed warning/error cards with a top-right disclosure arrow, keyboard
+  support and expansion state preserved through refresh and pagination.
+- Thirty-day recent-download window enforced in both status reads and the browser;
+  expired monitoring activity is pruned at startup and during ordinary logging.
+
+### Changed
+
+- Show five recent downloads per page while keeping warning/error groups at ten.
+- Use Media Manager and Download Protection & Media Management in the web header;
+  rename the policy panel to Download Removal Rules.
+- Format pre-sync scan counts on separate lines with capitalized labels, hiding
+  equal and zero-valued fields; show No changes recorded when none remain.
+
+### Fixed
+
+- Avoid counting the same filesystem's capacity repeatedly or hiding failed folder
+  checks inside a successful grouped entry; unidentified media remain separate.
+- Exclude future/expired activity and clamp pagination after the list shrinks,
+  without changing rolling metrics, private audit history or torrent cleanup.
+
 ## 3.4 - 11.30.2026
 
 ### Added
