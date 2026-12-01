@@ -14,18 +14,19 @@ and recovery alerts, independent scheduling, deadlines and private state.
 ## Before sync
 
 After the Docker host acknowledges that Sonarr/Radarr are stopped and NFS writes
-are flushed, the coordinator runs the shared guarded script's new **read-only
-`check-sync` mode**. It uses the same mount/UUID, filesystem type, configuration,
-content/parity metadata, exclusions, free-log-space and saved-parity checks as
-the operator's existing workflow. Missing/wrong disks, invalid/incomplete diff
-reports, timeouts and failed checks withhold both sync and scrub.
+are flushed, the bundled engine checks mount/UUID identity, filesystem type,
+configuration, nonempty content/parity metadata, exclusions, free log space and
+saved parity state. One status/diff gate and the actual sync share the same
+continuously locked transaction; no preliminary duplicate status/diff is needed.
+Missing/wrong disks, invalid/incomplete reports, timeouts and failed checks
+withhold sync and scrub. See [registered workflow](guarded-snapraid.md).
 
-The coordinator consumes a bounded structured count/limit report and requires an
-explicit successful gate exit. SnapRAID diff's ordinary differences are handled
-by the existing wrapper; a raw nonzero exit is never assumed to mean either
-permission to sync or a successful check. Array configuration is taken from the
-guarded report for subsequent status, coverage and physical SMART discovery.
-A conflicting explicit `snapraid_config` setting blocks the gate.
+The coordinator validates the same bounded structured counts/limits as the
+standalone `check-sync` command. Normal diff differences are never confused with
+errors or permission to sync; a matching successful gate is required. The engine
+and SMART/coverage discovery use the registered SnapRAID configuration. A
+conflicting explicit `snapraid_config` setting blocks the gate. Legacy scripts
+not yet migrated retain their existing separate read-only coordinator gate.
 
 All existing operator limits remain in force. For the recognized original
 script, those limits are:
@@ -55,32 +56,26 @@ When an earlier mount/status check prevents a diff, counts say unavailable.
 Raw script output, UUID mount paths and arbitrary exception text stay on OMV.
 
 A block is saved as a failed sync phase and requires explicit review/retry.
-The actual guarded sync repeats its original checks **and** the percentage guard
-before updating parity. This protects the final write boundary; the preliminary
-report is not permanent authorization. Other clients/writers still require their
+The bundled sync rechecks its thresholds and mount identities at the final write
+boundary while retaining the gate's locks. A previous invocation's report is
+never authorization. Legacy scripts repeat their separate gate before parity
+writes until upgraded. Other clients/writers still require their
 own coordination. Diff checks timestamps, size and inode metadata, so changes
 that preserve that metadata can escape this tripwire. See the
 [SnapRAID diff documentation](https://www.snapraid.it/manual#diff).
 
 ## Installer treatment of the shared script
 
-The master OMV installer extends a recognized `/usr/local/sbin/snapraid-guarded`
-additively. It retains its private UUIDs, mount paths, exclusions, absolute change
-limits, log setup, and existing sync/scrub checks. The read-only gate reuses those
-functions, and the percentage check is added to their common threshold function.
+The master OMV installer provides all three guarded wrappers and their shared
+engine. It registers fresh initialized arrays and migrates the exact recognized
+legacy workflow into root-owned private settings, preserving UUIDs, mount paths,
+exclusions, absolute/percentage limits and scrub policy. Existing scripts are
+archived by hash before replacement; unrecognized code requires review.
 
-Before replacement, exact original bytes are saved as a root-only
-`guarded-<sha256>.sh` backup in `/var/lib/torrent-guard-maintenance-array`. The
-installer checks Bash syntax, retains the script's permissions and replaces it
-atomically. Repeat setup preserves identical bytes/modes/mtimes. Unknown or
-modified adapter/control blocks are refused for review; setup never guesses a
-patch, resets a script, or overwrites a different backup. This adapter expects
-the protected configuration to use a simple absolute path. Runtime counts/limits
-must be canonical nonnegative decimal integers with at most 12 digits.
-
-The legacy maintenance-only installers still only create missing helper bundle
-files or verify existing files. They do not adapt the shared script. Use the
-master installer to complete this feature before enabling a new coordinator.
+The retained `scripts/guarded_adapter.py` handles recognition of the historical
+additive gate/lock blocks. It remains tested for older/manual workflows; master
+setup now installs the complete [registered workflow](guarded-snapraid.md).
+Legacy maintenance-only installers remain verify-only and cannot migrate it.
 
 ## After sync/scrub
 
@@ -187,12 +182,12 @@ block production sync/scrub by themselves. Production array/source uncertainty
 still retains maintenance holds. Do not add the backup disk to array inventory
 or let USB baseline acknowledgement clear production SMART history.
 
-The recognized guarded adapter also adds shared `flock` exclusion for sync/scrub
-at `/var/lib/torrent-guard-maintenance-array/media-array.lock`. The root-owned private
-parent is verified before opening it. The USB worker inherits this lock until it
-exits, so an external guarded-script launch cannot overlap backup writes. Existing
-read-only gates/SMART/watchers do not take this writer lock. Original script limits
-remain unchanged; unrecognized/modified lock blocks refuse upgrade. Direct raw
-SnapRAID invocations outside these guarded entry points still require administrator
-coordination. Uninstall preserves this lock and its private parent with the SMART history and
-strengthened shared script, so the guarded entry points remain usable.
+The bundled workflow and recognized legacy adapter use shared `flock` exclusion
+for sync/scrub at `/var/lib/torrent-guard-maintenance-array/media-array.lock`.
+The root-owned parent is verified before opening it. SnapRAID and USB children
+inherit their exclusion locks until exit. Metadata-only observers remain
+independent; standalone `check-sync` takes writer exclusion so its gate cannot
+overlap a USB transfer. Direct raw SnapRAID commands still require operator
+coordination. Uninstall removes exact bundled commands but preserves registration,
+archived originals, array locks and SMART history; original legacy scripts that
+were not migrated remain untouched.

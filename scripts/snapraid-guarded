@@ -1,0 +1,3 @@
+#!/bin/sh
+# media-manager bundled SnapRAID wrapper v1
+exec /usr/bin/python3 /usr/local/sbin/snapraid_guarded.py "$@"

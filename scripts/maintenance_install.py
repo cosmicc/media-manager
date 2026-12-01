@@ -37,6 +37,8 @@ SUDO_RULE = USER + " ALL=(root) NOPASSWD: " + HELPER + " agent *\n"
 SOURCE = Path(__file__).resolve().parents[1] / "maintenance.py"
 ARRAY_HELPER = "/usr/local/sbin/torrent_guard_array.py"
 ARRAY_SOURCE = SOURCE.with_name("torrent_guard_array.py")
+GUARDED_HELPER = "/usr/local/sbin/snapraid_guarded.py"
+GUARDED_SOURCE = SOURCE.with_name("snapraid_guarded.py")
 
 BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power")
 
@@ -188,6 +190,7 @@ class Installer:
             raise InstallError("Use the master installer to migrate the legacy maintenance command")
         if self.existing(self.paths.path(HELPER)):
             self.file(self.paths.path(HELPER), SOURCE.read_bytes(), 0o755)
+        self.file(self.paths.path(GUARDED_HELPER), GUARDED_SOURCE.read_bytes(), 0o644)
         self.file(self.paths.path(ARRAY_HELPER), ARRAY_SOURCE.read_bytes(), 0o644)
         for name in BACKUP_MODULES:
             self.file(self.paths.path('/usr/local/sbin/' + name + '.py'), SOURCE.with_name(name + '.py').read_bytes(), 0o644)

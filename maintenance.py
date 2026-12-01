@@ -528,7 +528,7 @@ class Coordinator:
             environment = self.job_environment(job)
             options = {"env": environment} if environment is not None else {}
             started = time.monotonic()
-            result = subprocess.run([str(path)], check=False, **options)
+            result = self.execute_job(path, job, options)
             duration = max(0, int(time.monotonic() - started))
         except OSError as exc:
             self.state["jobs"][job] = "failed"
@@ -546,6 +546,10 @@ class Coordinator:
         self.save()
         if result.returncode:
             raise MaintenanceError(f"SnapRAID {job} exited with status {result.returncode}; review job logs before retrying")
+
+    def execute_job(self, path: Path, job: str, options: dict):
+        """Run the configured synchronous job; subclasses may own a bundled workflow."""
+        return subprocess.run([str(path)], check=False, **options)
 
     def job_environment(self, job: str) -> dict | None:
         """Supply explicit job settings; the Docker agent and legacy flow inherit defaults."""
@@ -875,9 +879,10 @@ class RemoteCoordinator(Coordinator):
                         "active. Check the guarded scrub's 8% plan and 10-day age cutoff, new data, "
                         "and OMV logs. Safety checks remain in effect.")
 
-    def coverage(self) -> int | None:
-        """Read fresh full status off the array; retain its display summary in memory."""
-        self.status_snapshot = read_snapraid_status(self.status_config(), self.snapraid_status_timeout)
+    def coverage(self, job: str | None = None) -> int | None:
+        """Reuse this invocation's verified post-job status; restarts read fresh."""
+        observed = getattr(self, "_guarded_observations", {}).pop(job, None)
+        self.status_snapshot = observed or read_snapraid_status(self.status_config(), self.snapraid_status_timeout)
         percent = self.status_snapshot.unscrubbed_percent()
         self.state["array_coverage"] = {"at": time.time(), "unscrubbed_percent": percent}
         policy = self.state["scrub_policy"]
@@ -910,7 +915,7 @@ class RemoteCoordinator(Coordinator):
         """Freeze a new session's extra scrub once, following a successful sync."""
         if not self.state.get("scrub_policy_pending"):
             return  # Preserve plans from older releases and completed decisions.
-        percent = self.coverage()
+        percent = self.coverage("sync")
         if percent is not None:
             self.state["scrub_before_percent"] = percent
             self.state["scrub_policy_detail"] = self.update_scrub_mode(percent)
@@ -931,7 +936,7 @@ class RemoteCoordinator(Coordinator):
         """Record one post-scrub result, progress and persistent stalled incidents."""
         if not self.state.get("scrub_result_pending"):
             return
-        percent = self.coverage()
+        percent = self.coverage("scrub")
         policy = self.state["scrub_policy"]
         if percent is not None:
             before = self.state.get("scrub_before_percent")
@@ -1200,15 +1205,72 @@ class RemoteCoordinator(Coordinator):
         """Never let a failed SSH request become authorization to run SnapRAID."""
         self.remote("begin")
 
+    def close_guarded_workflow(self) -> None:
+        """Release only this process's handles; blocked children retain their locks."""
+        workflow = getattr(self, "_guarded_workflow", None)
+        if workflow is not None:
+            workflow.__exit__(None, None, None)
+            self._guarded_workflow = None
+
+    def execute_job(self, path: Path, job: str, options: dict):
+        """Use the exact packaged wrappers' shared in-process engine after its gate."""
+        workflow = getattr(self, "_guarded_workflow", None)
+        if workflow is None:
+            return super().execute_job(path, job, options)
+        try:
+            getattr(workflow, job)()
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            LOG.error("Bundled SnapRAID %s failed: %s", job, error)
+            self.close_guarded_workflow()
+            return subprocess.CompletedProcess([str(path)], 1)
+        if not hasattr(self, "_guarded_observations"):
+            self._guarded_observations = {}
+        self.status_snapshot = SnapraidStatus(workflow.status_text or "", complete=True)
+        self._guarded_observations[job] = self.status_snapshot
+        return subprocess.CompletedProcess([str(path)], 0)
+
     def run_job(self, job: str) -> None:
         """Reconfirm the remote hold immediately before executing an OMV job."""
         self.remote(job)
+        from snapraid_guarded import Workflow, managed_installation
+        try:
+            managed = managed_installation()
+            if managed and getattr(self, "_guarded_workflow", None) is None:
+                workflow = Workflow(status_timeout=self.snapraid_status_timeout, diff_timeout=self.diff_timeout)
+                workflow.config['max_changed_percent'] = self.state.get('diff_max_changed_percent', self.diff_percent)
+                workflow.__enter__()
+                self._guarded_workflow = workflow
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            LOG.error("Registered guarded preflight failed: %s", error)
+            self.state["jobs"][job] = "failed"
+            self.state["job_failure"] = {"job": job, "kind": "preflight", "at": time.time()}
+            if job == "sync" and self.state.get("array_checks_v1"):
+                self.state["pre_sync_attempts"] = self.state.get("pre_sync_attempts", 0) + 1
+                self.state["pre_sync"] = {"passed": False, "counts": None,
+                                          "reason": "Registered array preflight failed; inspect OMV guarded logs."}
+            self.save()
+            if job == "sync" and self.state.get("array_checks_v1"):
+                self.notify_pre_sync_blocked()
+            raise ArrayHold("Registered guarded preflight failed; inspect OMV logs before retrying") from error
         if job == "sync" and self.state.get("array_checks_v1"):
             self.state["pre_sync"] = None
             self.state.pop("array_scan_at", None)
             self.state["pre_sync_attempts"] = self.state.get("pre_sync_attempts", 0) + 1
             self.save()
-            result = pre_sync_check(self.state["diff_max_changed_percent"], self.diff_timeout, self.snapraid_config)
+            if managed:
+                from torrent_guard_array import CommandResult, evaluate_pre_sync
+                workflow = self._guarded_workflow
+                code = 0
+                try:
+                    workflow.check_sync()
+                except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                    LOG.error("Bundled pre-sync gate failed: %s", error)
+                    code = 1
+                report = 'TG_DIFF_V1 ' + json.dumps(workflow.gate) if workflow.gate else ''
+                result = evaluate_pre_sync(CommandResult(code, report, True),
+                                           self.state["diff_max_changed_percent"], self.snapraid_config)
+            else:
+                result = pre_sync_check(self.state["diff_max_changed_percent"], self.diff_timeout, self.snapraid_config)
             self.state["pre_sync"] = result
             if not result["passed"]:
                 self.state["jobs"]["sync"] = "failed"
@@ -1275,6 +1337,7 @@ class RemoteCoordinator(Coordinator):
 
     def finish_backup_phase(self) -> None:
         """Run USB work only after every planned SnapRAID job and health observation."""
+        self.close_guarded_workflow()
         jobs = self.state['jobs']
         if jobs.get('media_backup') != 'pending':
             return
@@ -1372,6 +1435,7 @@ class RemoteCoordinator(Coordinator):
     def tick(self, now: datetime | None = None) -> None:
         """Retry a lost finish acknowledgement without re-stopping restored apps."""
         self.status_snapshot = None  # Cached evidence belongs only to this invocation.
+        self._guarded_observations = {}
         try:
             if self.state and all(phase == "complete" for phase in self.state["jobs"].values()):
                 if self.state["active"]:
@@ -1396,6 +1460,8 @@ class RemoteCoordinator(Coordinator):
                 self.notify_failure(exc)
             raise
         finally:
+            self.close_guarded_workflow()
+            self._guarded_observations.clear()
             self.publish_array()
 
 

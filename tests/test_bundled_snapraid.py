@@ -1,0 +1,391 @@
+"""Disposable SnapRAID process, registration and in-process coordinator checks."""
+from contextlib import ExitStack
+from datetime import datetime
+import json
+import os
+import re
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import maintenance
+import snapraid_guarded as guarded
+from scripts.guarded_install import (LEGACY_TEMPLATE, install_guarded_workflow,
+                                     legacy_registration, normalized_legacy)
+from scripts.guarded_adapter import adapt_guarded
+from scripts.host_setup import UpgradeInstaller
+from scripts.maintenance_install import InstallError, Paths
+from torrent_guard_array import CommandResult, evaluate_pre_sync
+import test_maintenance_install as host
+
+
+FAKE_SNAPRAID = '''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+args=sys.argv[1:]; operation=args[-1]
+root=Path(os.environ['FIXTURE_SNAPRAID_ROOT'])
+log=root/'calls.jsonl'
+previous=[json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+locks=[]
+for fd in range(3,64):
+ try:
+  target=os.readlink('/proc/self/fd/'+str(fd))
+  if target.endswith('.lock'): locks.append(target)
+ except OSError: pass
+with log.open('a') as stream: stream.write(json.dumps({'operation':operation,'args':args,'locks':locks})+'\\n')
+detail=Path(args[args.index('-l')+1]); summary={'exit':'ok'}; code=0
+if operation=='status':
+ if os.environ.get('FIXTURE_BAD_STATUS'):
+  print('DANGER! In the array there are 2 errors!')
+ else:
+  print('No sync is in progress.')
+  print('The '+('5' if any(row['operation']=='scrub' for row in previous) else '40')+'% of the array is not scrubbed.')
+  print('No error detected.')
+elif operation=='diff':
+ changed=not any(row['operation']=='sync' for row in previous) or bool(os.environ.get('FIXTURE_CHANGE_AFTER_SYNC'))
+ summary.update({key:'0' for key in ('added','removed','updated','moved','copied','restored','relocated')})
+ summary['equal']='10000'; summary['added']='1' if changed else '0'
+ if os.environ.get('FIXTURE_HIGH_REMOVED'): summary['removed']='1000'
+ if os.environ.get('FIXTURE_MISSING_COUNT'): del summary['updated']
+ summary['exit']='diff' if changed else 'equal'; code=2 if changed else 0
+elif operation=='sync' and os.environ.get('FIXTURE_FAIL_SYNC'):
+ summary['exit']='failed';code=1
+detail.write_text(''.join('summary:'+key+':'+str(value)+'\\n' for key,value in summary.items()))
+raise SystemExit(code)
+'''
+
+
+def root_info(info):
+    """Adapt only ownership; real fixture inode/mode/size and I/O stay intact."""
+    fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+    fields['st_uid'] = 0
+    return SimpleNamespace(**fields)
+
+
+class MountIdentityTests(unittest.TestCase):
+    """Validate findmnt/kernel identity refusal without touching block devices."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.path = Path(self.temporary.name)
+        self.row = {'target': str(self.path), 'uuid': 'fixture-uuid', 'fstype': 'xfs',
+                    'fsroot': '/', 'options': 'rw,noatime', 'maj:min': '8:17'}
+        real_stat = Path.stat
+        def observed(path, *args, **kwargs):
+            if path in (self.path, Path('/')):
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700,
+                                       st_dev=os.makedev(8, 1 if path == Path('/') else 17))
+            return real_stat(path, *args, **kwargs)
+        self.patches = ExitStack()
+        self.addCleanup(self.patches.close)
+        self.patches.enter_context(patch.object(Path, 'stat', observed))
+        self.patches.enter_context(patch('snapraid_guarded.subprocess.run', side_effect=lambda *_args, **_kwargs:
+            subprocess.CompletedProcess([], 0, json.dumps({'filesystems':[self.row]}).encode())))
+        self.kernel = self.patches.enter_context(patch('torrent_guard_array.check_kernel_device'))
+
+    def test_valid_identity_requires_kernel_device_and_directory_match(self):
+        self.assertEqual(guarded.mount_record(str(self.path))['uuid'], 'fixture-uuid')
+        self.kernel.assert_called_once_with('8:17')
+
+    def test_root_fallback_read_only_missing_uuid_and_device_race_are_refused(self):
+        for update in ({'target':'/'}, {'options':'ro'}, {'uuid':None}, {'maj:min':'8:99'}, {'fstype':'nfs'}):
+            with self.subTest(update=update):
+                original = dict(self.row)
+                self.row.update(update)
+                with self.assertRaises(guarded.GuardedError):
+                    guarded.mount_record(str(self.path))
+                self.row = original
+
+    def test_missing_kernel_device_is_a_clean_guarded_error(self):
+        from torrent_guard_array import ArrayCheckError
+        self.kernel.side_effect = ArrayCheckError('offline fixture')
+        with self.assertRaises(guarded.GuardedError):
+            guarded.mount_record(str(self.path))
+
+
+class WorkflowFixture(unittest.TestCase):
+    """Use real temporary logs, files, lock inodes and a non-storage child process."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.patches = ExitStack()
+        self.addCleanup(self.patches.close)
+        original_lstat, original_fstat = Path.lstat, os.fstat
+        self.patches.enter_context(patch.object(Path, 'lstat', lambda path: root_info(original_lstat(path))))
+        self.patches.enter_context(patch('snapraid_guarded.os.fstat', lambda fd: root_info(original_fstat(fd))))
+        self.patches.enter_context(patch('snapraid_guarded.os.geteuid', return_value=0))
+        self.patches.enter_context(patch('maintenance.os.sync'))
+        self.patches.enter_context(patch.dict(os.environ, FIXTURE_SNAPRAID_ROOT=str(self.root)))
+        self.data, self.parity = self.root / 'data', self.root / 'parity'
+        for path in (self.data, self.parity):
+            path.mkdir()
+            (path / 'snapraid.content').write_bytes(b'fixture metadata')
+        (self.parity / 'snapraid.parity').write_bytes(b'fixture parity')
+        self.conf = self.root / 'snapraid.conf'
+        self.conf.write_text(f'data data1 {self.data}\nparity {self.parity}/snapraid.parity\n'
+                             f'content {self.data}/snapraid.content\ncontent {self.parity}/snapraid.content\n'
+                             'exclude /recordings/\nexclude /downloads/\n')
+        self.mounts = {str(path): dict(target=str(path), uuid='fixture-'+path.name,
+                                      fstype='xfs', fsroot='/') for path in (self.data, self.parity)}
+        self.config = dict(schema=1, config=str(self.conf), layout=guarded.layout(self.conf.read_text()),
+                           mounts=self.mounts, limits=dict(guarded.DEFAULT_LIMITS),
+                           max_changed_percent=5, scrub_percent=8, scrub_older_than_days=10,
+                           required_excludes=['/recordings/', '/downloads/'])
+        self.patches.enter_context(patch('snapraid_guarded.mount_record', side_effect=lambda path: self.mounts[path]))
+        self.logs = self.root / 'logs'
+        self.array = self.root / 'array'
+        self.array.mkdir(mode=0o700)
+        self.binary = self.root / 'fake-snapraid'
+        self.binary.write_text(FAKE_SNAPRAID)
+        self.binary.chmod(0o700)
+        for name, value in (('SNAPRAID', str(self.binary)), ('LOG_DIRECTORY', self.logs),
+                            ('LOCK', self.root / 'guarded.lock'), ('ARRAY_DIRECTORY', self.array)):
+            self.patches.enter_context(patch.object(guarded, name, value))
+        self.patches.enter_context(patch('snapraid_guarded.os.statvfs', return_value=SimpleNamespace(f_bavail=2**30, f_frsize=4096)))
+
+    def calls(self):
+        path = self.root / 'calls.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def operations(self):
+        return [row['operation'] for row in self.calls()]
+
+
+class WorkflowTests(WorkflowFixture):
+    """Verify exact operation order, final gates and independent entry-point safety."""
+
+    def test_combined_workflow_has_seven_calls_and_children_inherit_both_locks(self):
+        with guarded.Workflow(self.config) as workflow:
+            report = workflow.check_sync()
+            self.assertTrue(evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 '+json.dumps(report), True))['passed'])
+            workflow.sync()
+            workflow.scrub()
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status', 'diff', 'scrub', 'status'])
+        for row in self.calls():
+            self.assertIn(str(self.root / 'guarded.lock'), row['locks'])
+            self.assertIn(str(self.array / 'media-array.lock'), row['locks'])
+        self.assertEqual(len(list(self.logs.glob('*.console.log'))), 7)
+        self.assertEqual(len(list(self.logs.glob('*.detail.log'))), 7)
+        self.assertEqual(self.calls()[-2]['args'][-5:], ['-p', '8', '-o', '10', 'scrub'])
+
+    def test_standalone_scrub_collects_its_own_status_and_refuses_changes(self):
+        with guarded.Workflow(self.config) as workflow:
+            with self.assertRaises(guarded.GuardedError):
+                workflow.scrub()
+        self.assertEqual(self.operations(), ['status', 'diff'])
+
+    def test_changes_after_sync_block_scrub_despite_reused_healthy_status(self):
+        with guarded.Workflow(self.config) as workflow:
+            workflow.sync()
+            with patch.dict(os.environ, FIXTURE_CHANGE_AFTER_SYNC='1'):
+                with self.assertRaises(guarded.GuardedError):
+                    workflow.scrub()
+        self.assertNotIn('scrub', self.operations())
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status', 'diff'])
+
+    def test_bad_incomplete_and_excessive_gate_never_launch_sync(self):
+        for setting in ('FIXTURE_BAD_STATUS', 'FIXTURE_HIGH_REMOVED', 'FIXTURE_MISSING_COUNT'):
+            with self.subTest(setting=setting), patch.dict(os.environ, {setting:'1'}):
+                with guarded.Workflow(self.config) as workflow:
+                    with self.assertRaises(guarded.GuardedError):
+                        workflow.sync()
+            self.assertNotIn('sync', self.operations())
+
+    def test_changed_registration_or_mount_blocks_before_commands(self):
+        self.mounts[str(self.data)] = {**self.mounts[str(self.data)], 'uuid':'replacement'}
+        # Copy the original expected registration rather than replacing its evidence.
+        config = json.loads(json.dumps(self.config))
+        config['mounts'][str(self.data)]['uuid'] = 'fixture-data'
+        with self.assertRaises(guarded.GuardedError):
+            with guarded.Workflow(config):
+                pass
+        self.assertEqual(self.calls(), [])
+
+    def test_busy_array_lock_blocks_without_snapraid_calls(self):
+        import fcntl
+        with (self.array/'media-array.lock').open('a+b') as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with guarded.Workflow(self.config) as workflow:
+                with self.assertRaises(guarded.GuardedError):
+                    workflow.sync()
+        self.assertEqual(self.calls(), [])
+
+    def test_child_retains_writer_exclusion_after_parent_context_closes(self):
+        import fcntl
+        with guarded.Workflow(self.config) as workflow:
+            workflow.writer_lock()
+            child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.readline()'],
+                                     stdin=subprocess.PIPE, pass_fds=tuple(workflow.fds))
+        try:
+            with (self.array/'media-array.lock').open('a+b') as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            child.communicate(b'exit\n', timeout=10)
+            with (self.array/'media-array.lock').open('a+b') as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+    def test_failed_sync_never_proceeds_to_scrub_or_claims_verified_status(self):
+        with patch.dict(os.environ, FIXTURE_FAIL_SYNC='1'), guarded.Workflow(self.config) as workflow:
+            with self.assertRaises(guarded.GuardedError):
+                workflow.sync()
+            self.assertFalse(workflow.post_sync_verified)
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync'])
+
+
+class CoordinatorWorkflowTests(WorkflowFixture):
+    """Run the real coordinator against the shared engine and disposable SnapRAID."""
+
+    def setUp(self):
+        super().setUp()
+        self.patches.enter_context(patch('snapraid_guarded.load_settings', return_value=self.config))
+        self.patches.enter_context(patch('snapraid_guarded.managed_installation', return_value=True))
+        self.patches.enter_context(patch('maintenance.read_snapraid_status', side_effect=AssertionError('Duplicate status invocation')))
+        directory = self.root / 'coordinator'
+        directory.mkdir(mode=0o700)
+        self.controller = maintenance.RemoteCoordinator(directory, dict(host='fixture', identity_file='/fixture/key', known_hosts_file='/fixture/hosts'))
+        for method in ('remote', 'notify', 'publish_array', 'publish_backup', 'ensure_smart_health', 'notify_smart_report'):
+            setattr(self.controller, method, Mock())
+        wrappers = {}
+        for job in ('sync', 'scrub'):
+            path = self.root / ('snapraid-guarded-' + job)
+            path.write_bytes((Path(__file__).resolve().parents[1] / 'scripts' / path.name).read_bytes())
+            path.chmod(0o755)
+            wrappers[job] = str(path)
+        self.patches.enter_context(patch('maintenance.JOBS', wrappers))
+
+    def test_full_scheduled_session_uses_post_job_observations_without_extra_status(self):
+        self.controller.tick(datetime(2026, 12, 1, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status', 'diff', 'scrub', 'status'])
+        self.assertFalse(self.controller.state['active'])
+        self.assertFalse(self.controller.state['scrub_policy']['active'])
+        self.assertEqual(self.controller.state['scrub_policy']['last_percent'], 5)
+        self.assertIsNone(self.controller._guarded_workflow)
+        self.assertEqual(self.controller._guarded_observations, {})
+
+    def test_restart_cannot_reuse_a_prior_invocations_status(self):
+        self.controller._guarded_observations = {}
+        self.controller.prepare(datetime(2026, 12, 1, 2, 1, tzinfo=maintenance.ZONE))
+        evidence = maintenance.SnapraidStatus('No sync is in progress.\nNo error detected.\n5% of the array is not scrubbed.', complete=True)
+        with patch('maintenance.read_snapraid_status', return_value=evidence) as status:
+            self.assertEqual(self.controller.coverage('sync'), 5)
+            status.assert_called_once()
+        self.assertFalse(any(key.startswith('_guarded') for key in self.controller.state))
+
+    def test_preflight_failure_latches_failed_job_without_launching_snapraid(self):
+        with patch.object(guarded.Workflow, 'preflight', side_effect=guarded.GuardedError('fixture mount failed')):
+            with self.assertRaises(maintenance.ArrayHold):
+                self.controller.tick(datetime(2026, 12, 1, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.controller.state['jobs']['sync'], 'failed')
+        self.assertTrue(self.controller.state['active'])
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(any(call.args[0] == 'finish' for call in self.controller.remote.call_args_list))
+
+
+class GuardedInstallTests(host.InstallerFixture):
+    """Real temporary root files; only physical mounts and preflight are simulated."""
+
+    def setUp(self):
+        super().setUp()
+        self.installer = UpgradeInstaller(self.paths, self.ask, self.output)
+        self.installer.run = lambda command, **kwargs: (self.real_run(command, **kwargs)
+            if command[0] == 'sh' else self.command(command, **kwargs))
+        self.shared = self.paths.path('/usr/local/sbin/snapraid-guarded')
+        self.shared.parent.mkdir(parents=True, exist_ok=True)
+        self.text = LEGACY_TEMPLATE.read_text()
+        block = re.search(r'declare -A DATA_UUID=\(\n(.*?)\)', self.text, re.DOTALL)[1]
+        uuids = re.findall(r'\[(\w+)\]=([\w-]+)', block)
+        base = '/srv/dev-disk-by-uuid-'
+        self.source = self.paths.path('/etc/snapraid.conf')
+        self.source.parent.mkdir(parents=True, exist_ok=True)
+        lines=[]
+        for name, uuid in uuids:
+            lines.extend([f'data {name} {base}{uuid}', f'content {base}{uuid}/snapraid.content'])
+        parity = base + '00000000-0000-0000-0000-000000000006'
+        lines += ['parity '+parity+'/snapraid.parity', 'content '+parity+'/snapraid.content', 'exclude /recordings/', 'exclude /downloads/']
+        self.source.write_text('\n'.join(lines)+'\n')
+        self.patchers = ExitStack()
+        self.addCleanup(self.patchers.close)
+        self.patchers.enter_context(patch('scripts.guarded_install.mount_record', side_effect=lambda path: dict(target=path, uuid=path.removeprefix(base), fstype='xfs', fsroot='/')))
+        self.patchers.enter_context(patch.object(guarded.Workflow, 'preflight'))
+
+    def install_legacy(self):
+        self.shared.write_text(adapt_guarded(self.text))
+        self.shared.chmod(0o755)
+        for mode in ('sync','scrub'):
+            path=self.shared.with_name('snapraid-guarded-'+mode)
+            path.write_text('#!/bin/bash\nexec /usr/local/sbin/snapraid-guarded '+mode+'\n')
+            path.chmod(0o755)
+
+    def test_fresh_install_needs_no_external_scripts_and_rerun_is_read_only(self):
+        install_guarded_workflow(self.installer, {})
+        for name in ('snapraid-guarded','snapraid-guarded-sync','snapraid-guarded-scrub'):
+            path=self.shared.with_name(name)
+            self.assertIn(guarded.WRAPPER_MARKER, path.read_text())
+            self.assertTrue(path.stat().st_mode & stat.S_IXUSR)
+        before=self.snapshot(self.root)
+        install_guarded_workflow(self.installer, {})
+        self.assertEqual(self.snapshot(self.root), before)
+
+    def test_legacy_upgrade_archives_all_three_and_preserves_registered_policy(self):
+        self.text=self.text.replace('MAX_ADDED=250','MAX_ADDED=333').replace('SCRUB_PERCENT=8','SCRUB_PERCENT=7')
+        self.install_legacy()
+        originals={name:self.shared.with_name(name).read_bytes() for name in ('snapraid-guarded','snapraid-guarded-sync','snapraid-guarded-scrub')}
+        install_guarded_workflow(self.installer, {})
+        registered=json.loads(self.paths.path(str(guarded.SETTINGS)).read_text())
+        self.assertEqual(registered['limits']['added'],333)
+        self.assertEqual(registered['scrub_percent'],7)
+        self.assertEqual(registered['layout']['data'][0]['name'],'sda')
+        archived=[path.read_bytes() for path in self.paths.path(str(guarded.ARRAY_DIRECTORY)).glob('*.original')]
+        self.assertCountEqual(archived, originals.values())
+        self.assertFalse(any('sync' in command or 'scrub' in command for command in self.commands))
+
+    def test_modified_legacy_policy_code_is_preserved_without_any_replacement(self):
+        self.install_legacy()
+        self.shared.write_text(self.shared.read_text().replace('(( kb_free >= 1048576 ))', '(( kb_free >= 42 ))'))
+        before=self.snapshot(self.root)
+        with self.assertRaises(InstallError):
+            install_guarded_workflow(self.installer,{})
+        self.assertEqual(self.snapshot(self.root), before)
+
+    def test_legacy_mount_uuid_mismatch_preserves_original_scripts(self):
+        self.install_legacy()
+        before = self.snapshot(self.root)
+        with patch('scripts.guarded_install.mount_record', return_value=dict(target='/wrong', uuid='replacement', fstype='xfs', fsroot='/')):
+            with self.assertRaises(InstallError):
+                install_guarded_workflow(self.installer, {})
+        self.assertEqual(self.snapshot(self.root), before)
+
+    def test_interrupted_upgrade_resumes_with_new_wrapper_and_old_shared_script(self):
+        self.install_legacy()
+        execute = self.installer.run
+        count = 0
+        def interrupted(command, **kwargs):
+            nonlocal count
+            if command[0] == 'sh':
+                count += 1
+                if count == 2:
+                    raise InstallError('fixture interruption')
+            return execute(command, **kwargs)
+        with patch.object(self.installer, 'run', interrupted):
+            with self.assertRaises(InstallError):
+                install_guarded_workflow(self.installer, {})
+        self.assertNotIn(guarded.WRAPPER_MARKER, self.shared.read_text())
+        self.assertIn(guarded.WRAPPER_MARKER, self.shared.with_name('snapraid-guarded-sync').read_text())
+        install_guarded_workflow(self.installer, {})
+        self.assertIn(guarded.WRAPPER_MARKER, self.shared.read_text())
+
+    def test_no_production_identifiers_are_embedded_in_template(self):
+        self.assertNotIn('a61d60d6', LEGACY_TEMPLATE.read_text())
+        self.assertEqual(normalized_legacy(self.text), normalized_legacy(adapt_guarded(self.text)))

@@ -4,7 +4,7 @@ media-manager v2.1 supports **OMV on a separate server from Docker**. Sonarr,
 Radarr and Guard run on the Docker host and access OMV media shares over NFS.
 Downloads are outside SnapRAID, so qBittorrent can continue downloading.
 
-- **OMV coordinator:** schedules and runs the existing guarded SnapRAID scripts.
+- **OMV coordinator:** schedules and runs the bundled registered SnapRAID workflow.
 - **Docker-host agent:** accepts restricted SSH requests from OMV, stops/restores
   only `sonarr` and `radarr`, flushes pending NFS writes and publishes Guard status.
 - **Guard container:** reads its local maintenance marker and suspends torrent
@@ -97,17 +97,19 @@ checked even when Pushover is disabled; notifications reuse the fresh report.
 Failure paths discard the earlier cache so failure alerts collect fresh status.
 
 At most one scrub runs in a daily session, following successful sync with fresh
-remote stop/NFS-flush acknowledgement. The coordinator calls the existing
-`/usr/local/sbin/snapraid-guarded-scrub` entry point unchanged. Runtime never
-edits scripts or overrides their scrub percentage/age/safety settings. Master
-setup adds a recognized pre-sync adapter to the shared guarded script while
-preserving its existing policy; see [array protection and SMART](array-safety.md). With
+remote stop/NFS-flush acknowledgement. The coordinator and installed
+`/usr/local/sbin/snapraid-guarded-scrub` command use the same bundled engine.
+Runtime never edits scripts or overrides the registered scrub percentage/age/safety
+settings. Master setup installs all three scripts, preserving recognized legacy
+policy in private registration; see [guarded workflow](guarded-snapraid.md). With
 an 8% plan and a 10-day age cutoff, recently synced data may not be eligible;
 catch-up has no guaranteed completion date. Sonarr/Radarr remain stopped until
 all planned jobs succeed, including overruns. The percentage can also rise
 when new data is synced.
 
-After a successful scrub, fresh status records progress and can end catch-up.
+After a successful scrub, its verified post-job status records progress and can
+end catch-up. The coordinator reuses that same reading during the invocation;
+restart recovery collects a fresh reading instead of trusting an old cache.
 Three consecutive successful scrubs with reliable before/after readings but no
 percentage decrease warn once per incident; actual percentage improvement resets
 it. Catch-up stays active until the stop threshold is met. Missing post-scrub

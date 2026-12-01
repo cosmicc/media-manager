@@ -57,8 +57,9 @@ their state mounts before rollback; stop the new container before restarting the
 old one, and restore the old restart policy deliberately. Never use volume removal
 as recovery.
 
-OMV upgrades rebrand only the exact known cron/guarded-adapter blocks; changed
-operator scripts are preserved for review. Existing restricted SSH commands and
+OMV upgrades migrate exact known cron blocks. The bundled guarded workflow
+migrates recognized legacy scripts with archived originals and private policy
+registration; changed operator code requires review. See [guarded workflow](guarded-snapraid.md). Existing restricted SSH commands and
 helper paths continue working. Upgrade both hosts before enabling the new backup
 phase; follow [backup setup](media-backup.md) and [USB compatibility testing](media-backup-power.md).
 

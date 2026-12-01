@@ -20,10 +20,10 @@ from typing import Callable
 
 if __package__:
     from .install_prompts import ask_with_help
-    from .maintenance_install import ARRAY_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
+    from .maintenance_install import ARRAY_HELPER, GUARDED_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 else:
     from install_prompts import ask_with_help
-    from maintenance_install import ARRAY_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
+    from maintenance_install import ARRAY_HELPER, GUARDED_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 
@@ -284,6 +284,26 @@ class Uninstaller:
             if not {"pre_sync_check", "check_smart_health"}.issubset(definitions):
                 raise InstallError("Array helper path contains an unrelated file; preserved for review")
             self.add_file(module)
+        engine = self.paths.path(GUARDED_HELPER)
+        if self.details(engine) is not None:
+            try:
+                definitions = {node.name for node in ast.parse(self.contents(engine)).body
+                               if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+            except (ValueError, SyntaxError) as error:
+                raise InstallError('Unrecognized guarded engine; preserved for review') from error
+            if not {'Workflow', 'load_settings', 'main'}.issubset(definitions):
+                raise InstallError('Unrelated file at guarded engine path; preserved for review')
+            self.add_file(engine)
+        from snapraid_guarded import WRAPPER_MARKER
+        for name in ('snapraid-guarded', 'snapraid-guarded-sync', 'snapraid-guarded-scrub'):
+            wrapper = self.paths.path('/usr/local/sbin/' + name)
+            if self.details(wrapper) is not None:
+                content = self.contents(wrapper)
+                if WRAPPER_MARKER.encode() in content:
+                    expected = Path(__file__).resolve().parent / name
+                    if content != expected.read_bytes():
+                        raise InstallError('Modified packaged guarded wrapper; preserved for review')
+                    self.add_file(wrapper)
         self.add_file(self.paths.path(HELPER))
         self.add_file(self.paths.path(LEGACY_HELPER))
         self.directory(private, {"state.json", "lock", "setup.json"} if role == "omv" else {"state.json", "lock"})

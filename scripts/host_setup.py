@@ -21,8 +21,8 @@ from maintenance import atomic_json, ssh_command, pushover_keys
 from media_backup_common import BackupError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
-from scripts.guarded_adapter import install_guarded_adapter
-from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
+from scripts.guarded_install import install_guarded_workflow
+from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, GUARDED_HELPER, GUARDED_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
 from scripts.maintenance_uninstall import Uninstaller
 
 
@@ -98,6 +98,7 @@ class UpgradeInstaller(Installer):
                               {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'})
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
+                  (GUARDED_HELPER, GUARDED_SOURCE, 0o644, {"Workflow", "load_settings"}),
                   (HELPER, SOURCE, 0o755, {"Coordinator", "read_maintenance"}))
         legacy = self.paths.path(LEGACY_HELPER)
         if self.existing(legacy):
@@ -417,10 +418,7 @@ def install_omv(installer: UpgradeInstaller, execute=run) -> None:
         installer.info(installer.paths.config, private=True)
         initial = json.loads(installer.paths.config.read_text())
     install_power_dependencies(installer, initial)
-    installer.required(("ssh", "ssh-keygen", "ssh-keyscan", "omv-confdbadm", "omv-salt", "bash", "smartctl", "findmnt", "lsblk", "flock", "sync", "stat", "systemctl"))
-    for script in ("/usr/local/sbin/snapraid-guarded-sync", "/usr/local/sbin/snapraid-guarded-scrub"):
-        if not Path(script).is_file() or not os.access(script, os.X_OK):
-            raise InstallError("The existing guarded SnapRAID script is required: " + script)
+    installer.required(("ssh", "ssh-keygen", "ssh-keyscan", "omv-confdbadm", "omv-salt", "bash", "snapraid", "smartctl", "findmnt", "lsblk", "flock", "sync", "stat", "systemctl"))
     installer.directory(installer.paths.path("/var/lib/torrent-guard-maintenance"), private=True)
     key = installer.key_pair()
     path = installer.paths.config
@@ -491,7 +489,7 @@ def install_omv(installer: UpgradeInstaller, execute=run) -> None:
         pushover_keys(config["pushover"])
     except (ValueError, AttributeError) as exc:
         raise InstallError("Invalid Pushover configuration; check the private OMV configuration") from exc
-    install_guarded_adapter(installer)
+    install_guarded_workflow(installer, config)
     installer.helper()
     # This is our own cron file, never OMV's generated schedule. Its independent
     # lock lets checks continue while tick is paused or executing a long job.

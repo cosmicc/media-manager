@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v3.7** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v3.8** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -48,6 +48,9 @@ grace interval has elapsed (15 minutes by default).
   Pre-sync array/diff checks block suspicious changes;
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
   readings. See [array protection and SMART](docs/array-safety.md). See [notification setup](docs/maintenance.md#pushover-notifications).
+  The repository includes all three guarded SnapRAID command scripts; the OMV
+  installer registers the array and installs their shared engine. See the
+  [guarded workflow](docs/guarded-snapraid.md).
   [One installer on each host](INSTALL.md) handles setup, upgrades, the
   `media-maintenance` command, restricted
   key enrollment and OMV scheduling without changing normal SSH access.
@@ -184,7 +187,7 @@ Docker does not automatically restart unhealthy containers.
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m py_compile guard.py deletion.py records.py orphans.py maintenance.py torrent_guard_array.py status_report.py status_web.py scripts/release_notes.py scripts/watch_logs.py
-python3 -m py_compile scripts/guarded_adapter.py
+python3 -m py_compile snapraid_guarded.py scripts/guarded_adapter.py scripts/guarded_install.py
 python3 -m py_compile scripts/maintenance_install.py scripts/install_maintenance_omv.py scripts/install_maintenance_docker.py
 python3 -m py_compile install.py scripts/host_setup.py scripts/app_install.py scripts/enroll_maintenance_key.py scripts/install_prompts.py
 python3 scripts/release_notes.py

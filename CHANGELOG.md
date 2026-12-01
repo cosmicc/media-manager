@@ -3,6 +3,32 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.8 - 12.01.2026
+
+### Added
+
+- Repository-owned `snapraid-guarded`, `snapraid-guarded-sync` and
+  `snapraid-guarded-scrub` commands, installed together with their shared Python
+  engine. Fresh setup registers the initialized SnapRAID layout and mounted UUIDs.
+- Private guarded-array registration and archived originals when migrating the
+  recognized legacy workflow; preserve existing UUIDs, absolute limits, exclusions,
+  percentage guard and scrub settings. Unknown/custom code is left for review.
+
+### Changed
+
+- Use one continuously locked gate/sync transaction, then reuse verified post-job
+  status for scrub coverage and notification copy within that invocation.
+- Master OMV setup installs the complete workflow instead of requiring external
+  operator-maintained scripts. Existing system SnapRAID/tools and an initialized
+  array remain prerequisites; setup never starts array work.
+
+### Fixed
+
+- Remove the duplicate pre-sync status/diff pair and redundant post-job status
+  reads. A normal combined run uses status, diff, sync, status, diff, scrub, status.
+- Retain the fresh pre-scrub diff, final mount/UUID and threshold checks, standalone
+  scrub prechecks, explicit failure holds and inherited worker lock protection.
+
 ## 3.7 - 12.01.2026
 
 ### Added
