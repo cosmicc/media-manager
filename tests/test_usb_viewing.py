@@ -254,15 +254,31 @@ class SmartctlCompatibilityTests(unittest.TestCase):
                          ({'smartctl': {'output': ['Not Device is in STANDBY mode, exit(3)']}}, 3)):
             self.assertNotEqual(power.parse_probe(subprocess.CompletedProcess([], rc, json.dumps(data), '')), 'standby')
 
+    def test_plain_power_only_modes_require_matching_exit_and_explicit_text(self):
+        for name, rc, expected in (('STANDBY', 2, 'standby'), ('STANDBY_Y', 2, 'standby'),
+                                   ('ACTIVE or IDLE', 0, 'active'), ('IDLE_A', 0, 'idle')):
+            with self.subTest(name=name):
+                line = 'Device is in ' + name + ' mode' + (', exit(2)' if rc else '')
+                reply = subprocess.CompletedProcess([], rc, 'smartctl 7.3\n' + line + '\n', '')
+                self.assertEqual(power.parse_live_probe(reply), expected)
+        for text, rc in (('', 0), ('open device failed', 2),
+                         ('Device is in STANDBY mode, exit(2)', 0),
+                         ('Device is in STANDBY mode, exit(3)', 2),
+                         ('Not Device is in STANDBY mode, exit(2)', 2),
+                         ('Device is in STANDBY mode, exit(2)\nDevice is in IDLE mode', 2),
+                         ('Device is in ACTIVE or IDLE mode', 2)):
+            with self.subTest(text=text, rc=rc):
+                self.assertEqual(power.parse_live_probe(subprocess.CompletedProcess([], rc, text, '')), 'failed')
+
     def test_old_false_unsupported_cache_does_not_disable_compatible_observer(self):
-        reply = subprocess.CompletedProcess([], 3, json.dumps({'smartctl': {'output': ['Device is in STANDBY mode, exit(3)']}}), '')
+        reply = subprocess.CompletedProcess([], 2, 'Device is in STANDBY mode, exit(2)\n', '')
         with patch.object(power, 'mounted', return_value=False), patch.object(power, 'target', return_value=Mock(device='/dev/disk/by-id/test')), \
-                patch.object(power, 'unchanged'), patch.object(power, 'saved', return_value={'probe_result': 'unsupported'}), \
+                patch.object(power, 'unchanged'), patch.object(power, 'saved', return_value={'probe_result': 'unsupported', 'probe_format': 2}), \
                 patch.object(power, 'cmd', return_value=reply) as command, \
                 patch.object(power, 'save', side_effect=AssertionError('live probe cannot modify power journal')):
             report = power.live_observation({'smart_device_type': 'sat', 'power_management': {}})
         self.assertEqual(report['power_state'], 'standby')
-        self.assertEqual(command.call_args.args[:4], ('smartctl', '-j=o', '-n', 'standby,3,5'))
+        self.assertEqual(command.call_args.args, ('smartctl', '-n', 'standby', '-d', 'sat', '/dev/disk/by-id/test'))
 
 
 if __name__ == '__main__':

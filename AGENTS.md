@@ -840,10 +840,13 @@ observer lock. Preserve that root-only last-attempt.json across upgrades.
 General maintenance publication timestamps must not supersede a newer actual USB
 observation. Prefer power data by its own observed_at/updated_at, independently
 of the surrounding report's publication time. Later lifecycle observations win.
-Power probes use `-j=o` to retain exact native power-only evidence for smartctl
-7.3, which predates power_mode JSON. Require matching exit codes, reject conflicting
-evidence and never add full SMART/autodetection/wake fallbacks. Version the private
-probe-format cache so old false unsupported results are rechecked safely.
+Live USB power telemetry uses plain `smartctl -n standby -d TYPE DEVICE`, with
+the registered whole-disk by-id alias checked against the current UUID parent
+before and after the command. Require explicit native mode text and matching
+default exit codes (standby 2, active/idle 0); an exit code alone is inconclusive.
+Never suppress live retries because the lifecycle cached an unsupported JSON
+probe. Lifecycle and required SMART probes retain `-j=o`, custom statuses and
+private capability history. Never add full SMART/autodetection/wake fallbacks.
 Run `tests/test_usb_viewing.py`, observation, power, status, installed-helper and
 installer tests, plus the full suite and foreground/background browser checks.
 

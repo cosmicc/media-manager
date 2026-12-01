@@ -335,6 +335,40 @@ def parse_probe(result) -> str:
     return "failed"
 
 
+def parse_live_probe(result) -> str:
+    """Parse the plain non-waking command; status 2 requires explicit standby text.
+
+    Unlike the lifecycle's JSON query with custom exit statuses, the dashboard
+    uses smartctl's default standby exit status. Errors can also return 2, so
+    neither that code nor successful execution alone establishes a power state.
+    """
+    modes = set()
+    for line in result.stdout.splitlines():
+        match = re.fullmatch(
+            r"Device is in (STANDBY(?:_[YZ])?|IDLE(?:_[ABC])?|ACTIVE or IDLE) mode"
+            r"(?:, exit\((\d+)\))?", line.strip()
+        )
+        if match:
+            if match[2] is not None and int(match[2]) != result.returncode:
+                return "failed"
+            modes.add(match[1].upper())
+    if len(modes) != 1:
+        message = (result.stdout + " " + result.stderr).lower()
+        if not modes and any(term in message for term in (
+                "not implemented", "not supported", "unknown value", "unsupported",
+                "unrecognized option")):
+            return "unsupported"
+        return "failed"
+    mode = modes.pop()
+    if result.returncode == 2 and mode in ("STANDBY", "STANDBY_Y", "STANDBY_Z"):
+        return "standby"
+    if result.returncode == 0 and mode in ("IDLE", "IDLE_A", "IDLE_B", "IDLE_C"):
+        return "idle"
+    if result.returncode == 0 and mode == "ACTIVE OR IDLE":
+        return "active"
+    return "failed"
+
+
 def live_observation(config: dict) -> dict:
     """Read kernel mounts and explicit non-waking SAT power state without writes.
 
@@ -361,14 +395,11 @@ def live_observation(config: dict) -> dict:
         if not config.get("smart_device_type"):
             observed["last_error"] = "device_type_required"
             return observed
-        if saved(config).get("probe_result") == "unsupported" and saved(config).get("probe_format") == 2:
-            observed.update(probe_result="unsupported", last_error="probe_unsupported")
-            return observed
-        result = cmd("smartctl", "-j=o", "-n", "standby,3,5", "-d",
+        result = cmd("smartctl", "-n", "standby", "-d",
                      config["smart_device_type"], disk.device,
                      timeout=min(20, policy(config)["command_timeout_seconds"]))
         unchanged(config, disk)
-        mode = parse_probe(result)
+        mode = parse_live_probe(result)
         observed.update(probe_result=mode,
                         power_state=mode if mode in ("active", "idle", "standby") else "unknown",
                         last_error=None if mode in ("active", "idle", "standby") else "probe_" + mode)

@@ -115,7 +115,8 @@ class ObservationTests(unittest.TestCase):
         config = {'backup_mount': '/usb', 'smart_device_type': 'sat', 'power_management': {}}
         disk = type('Disk', (), {'partition_number': os.makedev(8, 2), 'device': '/dev/disk/by-id/usb-test'})()
         with patch.object(power, 'MOUNTINFO', mountinfo), patch.object(power, 'target', return_value=disk), \
-                patch.object(power, 'saved', return_value={'probe_result': 'unsupported', 'probe_format': 2}):
+                patch.object(power, 'unchanged'), \
+                patch.object(power, 'cmd', return_value=subprocess.CompletedProcess([], 2, 'Device is in STANDBY mode, exit(2)\n', '')):
             self.assertIsNone(power.live_observation(config)['mounted'])
             disk.partition_number = os.makedev(8, 3)
             self.assertTrue(power.live_observation(config)['mounted'])
@@ -123,7 +124,7 @@ class ObservationTests(unittest.TestCase):
     def test_live_query_never_writes_or_uses_waking_fallback(self):
         config = {'smart_device_type': 'sat', 'power_management': {}}
         disk = Mock(device='/dev/disk/by-id/usb-test')
-        result = subprocess.CompletedProcess([], 3, '{"power_mode":{"name":"STANDBY"}}', '')
+        result = subprocess.CompletedProcess([], 2, 'Device is in STANDBY mode, exit(2)\n', '')
         with patch.object(power, 'mounted', return_value=False), \
                 patch.object(power, 'target', return_value=disk), \
                 patch.object(power, 'unchanged'), patch.object(power, 'saved', return_value={}), \
@@ -134,7 +135,7 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(observation['mounted'])
         self.assertGreater(observation['observed_at'], 0)
         self.assertEqual(command.call_args.args,
-                         ('smartctl', '-j=o', '-n', 'standby,3,5', '-d', 'sat', disk.device))
+                         ('smartctl', '-n', 'standby', '-d', 'sat', disk.device))
         self.assertEqual(command.call_count, 1)
 
     def test_unknown_or_unsupported_never_retries_or_claims_standby(self):
@@ -142,8 +143,10 @@ class ObservationTests(unittest.TestCase):
         with patch.object(power, 'mounted', return_value=False), \
                 patch.object(power, 'target', return_value=Mock()), \
                 patch.object(power, 'saved', return_value={'probe_result': 'unsupported', 'probe_format': 2}), \
-                patch.object(power, 'cmd', side_effect=AssertionError('unsupported probe')):
+                patch.object(power, 'unchanged'), \
+                patch.object(power, 'cmd', return_value=subprocess.CompletedProcess([], 2, 'CHECK POWER MODE not supported', '')) as command:
             self.assertEqual(power.live_observation(config)['power_state'], 'unknown')
+            self.assertEqual(command.call_count, 1)
         with patch.object(power, 'mounted', return_value=False), \
                 patch.object(power, 'target', side_effect=BackupError('unsafe alias')), \
                 patch.object(power, 'cmd', side_effect=AssertionError('unsafe probe')):

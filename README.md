@@ -214,7 +214,9 @@ shows the estimated extra USB space needed, including reserve and copy workspace
 
 Compact, equally sized USB power and mount tiles refresh from a non-waking OMV check every minute
 while a dashboard tab is visible; polling pauses when no visible viewers remain.
-SMART shows the last recorded check. An explicitly labeled example report is
+Power monitoring uses `smartctl -n standby -d TYPE DEVICE` on OMV with the
+registered USB device and explicit bridge type (for example, `sat`). It does not
+wake the disk. SMART shows the last recorded check. An explicitly labeled example report is
 available before backup results exist. Upgrade both hosts with `sudo ./install.sh`
 (media first, then OMV) outside active maintenance.
 
