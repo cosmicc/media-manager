@@ -15,7 +15,7 @@ import tempfile
 from scripts.guarded_adapter import adapt_guarded
 from scripts.maintenance_install import InstallError
 from snapraid_guarded import (ARRAY_DIRECTORY, DEFAULT_LIMITS, SETTINGS, Workflow,
-                              GuardedError, layout, mount_record, validate_settings)
+                              GuardedError, layout, mount_record, read_snapraid_config, validate_settings)
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ('snapraid-guarded', 'snapraid-guarded-sync', 'snapraid-guarded-scrub')
@@ -112,8 +112,8 @@ def _install_guarded_workflow(installer, connection: dict) -> None:
     if connection.get('snapraid_config') and os.path.realpath(connection['snapraid_config']) != os.path.realpath(selected):
         raise InstallError('Configured SnapRAID array differs from registered guarded array')
     source = installer.paths.path(selected)
-    installer.info(source)
-    array = layout(source.read_text())
+    _target, raw = read_snapraid_config(source, root=installer.paths.root)
+    array = layout(raw.decode())
     if legacy and not managed:
         old = legacy_registration(legacy.decode(), array)
     if saved is None:

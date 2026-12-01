@@ -3,6 +3,24 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.9 - 12.01.2026
+
+### Added
+
+- Bounded native SnapRAID configuration reader supporting trusted OMV symlinks
+  through root-owned directories, with ownership and write-permission validation.
+
+### Changed
+
+- Use the validated canonical configuration target for native SnapRAID commands;
+  refuse alias retargeting during an active guarded workflow.
+
+### Fixed
+
+- Accept OMV's root-owned `/etc/snapraid.conf` symlink to its protected generated
+  configuration during installation and runtime, without changing either file.
+  Private registration and executable readers continue rejecting symlinks.
+
 ## 3.8 - 12.01.2026
 
 ### Added

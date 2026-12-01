@@ -52,6 +52,78 @@ def private_file(path: Path, *, private=False) -> bytes:
         return raw
 
 
+def read_snapraid_config(path: Path, *, root: Path = Path('/')) -> tuple[Path, bytes]:
+    """Read native config through root-owned links and protected parent directories.
+
+    Each component is anchored to an open directory descriptor. Only this native
+    OMV configuration reader follows links; private registration and executable
+    readers retain their no-symlink contract. ``root`` is an isolated host root
+    for installer fixtures, never a CLI/environment override.
+    """
+    pending = list(path.relative_to(root).parts)
+    resolved = []
+    links = 0
+    steps = 0
+    with ExitStack() as descriptors:
+        def open_at(name, flags, parent=None):
+            descriptor = os.open(name, flags, dir_fd=parent)
+            descriptors.callback(os.close, descriptor)
+            return descriptor
+
+        def protected_directory(descriptor):
+            info = os.fstat(descriptor)
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                    and not info.st_mode & 0o022, 'Unsafe SnapRAID configuration directory')
+
+        directory = open_at(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        protected_directory(directory)
+        parents = [directory]
+        while pending:
+            steps += 1
+            require(steps <= 256, 'SnapRAID configuration path exceeds traversal bound')
+            component = pending.pop(0)
+            if component in ('', '.'):
+                continue
+            if component == '..':
+                require(bool(resolved), 'SnapRAID configuration link escapes trusted root')
+                resolved.pop()
+                parents.pop()
+                continue
+            info = os.stat(component, dir_fd=parents[-1], follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                require(info.st_uid == 0, 'SnapRAID configuration symlink is not root-owned')
+                links += 1
+                require(links <= 16, 'SnapRAID configuration symlink loop or excessive links')
+                target = os.readlink(component, dir_fd=parents[-1])
+                require(len(target) <= 4096, 'Oversized SnapRAID configuration symlink')
+                if target.startswith('/'):
+                    parents = [directory]
+                    resolved = []
+                pending = list(Path(target).parts[1:] if target.startswith('/') else Path(target).parts) + pending
+                continue
+            if pending:
+                child = open_at(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, parents[-1])
+                protected_directory(child)
+                parents.append(child)
+                resolved.append(component)
+                continue
+            descriptor = open_at(component, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, parents[-1])
+            actual = os.fstat(descriptor)
+            require(stat.S_ISREG(actual.st_mode) and actual.st_uid == 0
+                    and not actual.st_mode & 0o022, 'Unsafe SnapRAID configuration target')
+            require((actual.st_dev, actual.st_ino) == (info.st_dev, info.st_ino),
+                    'SnapRAID configuration changed while opening')
+            raw = bytearray()
+            while len(raw) <= 1024 * 1024:
+                block = os.read(descriptor, min(65536, 1024 * 1024 + 1 - len(raw)))
+                if not block:
+                    break
+                raw.extend(block)
+            require(len(raw) <= 1024 * 1024, 'Oversized SnapRAID configuration')
+            return root.joinpath(*resolved, component), bytes(raw)
+    raise GuardedError('SnapRAID configuration path does not identify a file')
+
+
 def safe_path(value: str) -> str:
     """Accept explicit absolute paths only; wildcard registrations are ambiguous."""
     require(isinstance(value, str) and value.startswith('/') and len(value) <= 4096
@@ -263,7 +335,11 @@ class Workflow:
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
                 and not info.st_mode & 0o022 and os.access(binary, os.X_OK),
                 'SnapRAID binary is missing or unsafe')
-        current = layout(private_file(Path(self.config['config'])).decode())
+        target, raw = read_snapraid_config(Path(self.config['config']))
+        require(getattr(self, 'config_target', target) == target,
+                'SnapRAID configuration symlink target changed during the workflow')
+        self.config_target = target
+        current = layout(raw.decode())
         expected = self.config['layout']
         for kind in ('data', 'parity', 'content'):
             require(current[kind] == expected[kind], 'Config mismatch for registered ' + kind)
@@ -301,7 +377,7 @@ class Workflow:
         with os.fdopen(fd, 'wb') as output:
             options = ({'timeout': self.status_timeout} if operation == 'status' else
                        {'timeout': self.diff_timeout} if operation == 'diff' else {})
-            result = subprocess.run([SNAPRAID, '-c', self.config['config'], '-l', str(detail),
+            result = subprocess.run([SNAPRAID, '-c', str(self.config_target), '-l', str(detail),
                                      *arguments], stdout=output, stderr=subprocess.STDOUT,
                                     pass_fds=tuple(sorted(set(self.fds) | ACTIVE_LOCK_FDS)),
                                     env={**os.environ, 'LC_ALL': 'C'}, check=False, **options)
