@@ -253,12 +253,18 @@ The installer adds an independent once-per-minute `backup-observe` cron job.
 It checks the media host for an active visible dashboard lease before any USB
 query; no active lease means no report read, device query or status publication.
 It reads `/proc/self/mountinfo` and verifies the registered UUID/by-id identity
-before the fixed `smartctl -j=o -n standby,3,5 -d TYPE DEVICE` power query. There is
-no autodetection, full SMART read, wake, mount, filesystem scan or fallback.
-Unsupported bridges remain unknown. `-j=o` includes original power-only output
-for smartctl 7.3 compatibility; exact native mode lines and matching exit codes
-are required when structured power_mode fields are absent. Old unsupported
-cache entries from the previous parser are safely rechecked. The observer does not write power-state.json
+before running `smartctl -n standby -d TYPE DEVICE`. `DEVICE` is the configured
+whole-disk by-id alias, revalidated against the current parent of the registered
+USB filesystem on every observation; no host-specific device path is embedded.
+For SAT enclosures, the registered `smart_device_type` is `sat`.
+There is no autodetection, full SMART read, wake, mount, filesystem scan or fallback.
+The plain native power-mode line and matching exit code are required: standby
+uses the default status 2; explicit active/idle modes require status 0. Status 2
+alone can mean an error and never establishes standby. Missing, conflicting or
+unrecognized output remains unknown. Each viewer-gated scheduled observation
+retries the plain query even if an older JSON lifecycle probe recorded unsupported.
+The lifecycle and required SMART checks retain their existing JSON/custom-status
+protocol and capability history. The observer does not write power-state.json
 or acquire the worker lock; its own private lock prevents concurrent observers
 and is inherited by the power-query child. No Pushover alert is sent.
 

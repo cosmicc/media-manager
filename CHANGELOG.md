@@ -3,6 +3,22 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.4 - 12.01.2026
+
+### Added
+
+- Regression coverage for native smartctl power-mode text and default exit codes.
+
+### Changed
+
+- Query live USB power state with `smartctl -n standby -d TYPE DEVICE`, using
+  the identity-checked registered USB device and bridge type on OMV.
+
+### Fixed
+
+- Older unsupported JSON-probe cache entries no longer suppress scheduled live
+  USB power queries. Ambiguous/error output still cannot establish standby.
+
 ## 4.3 - 12.01.2026
 
 ### Added
