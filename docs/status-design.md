@@ -49,3 +49,16 @@ with media-manager branding and the integrated backup panel, replacing the older
 branded concept. The screenshot uses disposable example data, including deliberate
 unavailable sections; it is a design reference, never live status or application
 defaults. The navy/cyan palette and responsive layout remain unchanged.
+
+## v3.3 dashboard validation
+
+Keep the approved navy/cyan palette. SnapRAID results and semantic per-drive
+SMART tiles precede activity; the backup card follows activity/pending work.
+The two deletion/recovery detail cards and archive dialog are removed. The v3.0
+reference image remains historical rather than describing the v3.3 card order.
+Playwright with installed Chromium (Browser plugin unavailable) checked disposable
+fixtures at 1536×1024, 390×844 and 768×844: order, uniform spacing, drive tints,
+no overflow, refresh preserving pagination, disclosure controls, missing/loading,
+stale/incomplete data, malicious strings rendered as text and clean console.
+Production SnapRAID/disks were not contacted. Temporary screenshots are QA
+artifacts, not application defaults or release assets.

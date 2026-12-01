@@ -113,7 +113,8 @@ class RemoteMaintenanceTests(unittest.TestCase):
         self.assertFalse(self.controller.state["active"])
         self.assertFalse(json.loads(self.marker.read_text())["active"])
         self.assertTrue(all(row["State"]["Running"] for row in self.rows.values()))
-        actions = [command[-1].split()[0] for command in self.ssh]
+        actions = [command[-1].split()[0] for command in self.ssh
+                   if not command[-1].startswith("array_status:")]
         self.assertEqual(actions[-3:], ["sync", "scrub", "finish"])
         self.controller = RemoteCoordinator(self.omv, self.connection)
         self.controller.tick(self.at(9, 3))
@@ -148,7 +149,8 @@ class RemoteMaintenanceTests(unittest.TestCase):
         self.assertFalse(self.controller.state["active"])
         self.assertEqual(len(self.jobs), 2)
         self.assertEqual(len(self.calls), calls)
-        self.assertTrue(self.ssh[-1][-1].startswith("finish "))
+        self.assertTrue([command[-1] for command in self.ssh
+                         if not command[-1].startswith("array_status:")][-1].startswith("finish "))
 
     def test_monday_scrub_confirmation_failure_holds_then_resumes_without_sync_repeat(self):
         process = self.process
@@ -217,7 +219,8 @@ class RemoteMaintenanceTests(unittest.TestCase):
         self.assertFalse(self.controller.state["active"])
         self.assertEqual(len(self.jobs), 1)
         self.assertEqual(len(self.calls), calls)
-        self.assertTrue(self.ssh[-1][-1].startswith("finish "))
+        self.assertTrue([command[-1] for command in self.ssh
+                         if not command[-1].startswith("array_status:")][-1].startswith("finish "))
 
     def test_failed_omv_job_never_requests_finish(self):
         self.returncode = 1

@@ -718,3 +718,12 @@ footer {
 @media (max-width: 480px) { .backup-metrics { grid-template-columns: 1fr 1fr; gap: 16px; } }
 
 @media (max-width: 480px) { .backup-temperature text { font-size: 22px; } }
+
+/* Reuse the approved palette; text labels keep health understandable without color. */
+.snapraid-panel { margin-bottom: var(--space); }
+.snapraid-drives { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+.snapraid-drive { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.snapraid-drive.good { background: #63d69a18; border-color: #63d69a70; color: var(--green); }
+.snapraid-drive.warning { background: #f6c76b18; border-color: #f6c76b70; color: var(--amber); }
+.snapraid-drive.bad { background: #fb879218; border-color: #fb879270; color: var(--red); }
+.snapraid-drive.unknown { background: #a7b7ca10; color: var(--muted); }

@@ -41,132 +41,10 @@ let hours = "12";
 let busy = false;
 let lastFetch = 0;
 let connectionError = false;
-let selectedRecord = null;
-let activeRequestId = null;
 let activityPage = 0;
 let issuesPage = 0;
 const ACTIVITY_PAGE_SIZE = 10;
 const ACTIVITY_LIMIT = 100;
-let actionRefreshTimer = null;
-
-function renderRecovery(actions) {
-  const activeRequest = actions?.requests?.find(
-    (request) => request.id === activeRequestId,
-  );
-  if (activeRequest) {
-    clearTimeout(actionRefreshTimer);
-    if (activeRequest.state === "queued")
-      actionRefreshTimer = setTimeout(refresh, 2000);
-    $("action-notice").textContent =
-      `${activeRequest.name || "Record"} · ${activeRequest.state}: ${activeRequest.message}`;
-    $("action-notice").className =
-      activeRequest.state === "refused" ? "note warn" : "note";
-  }
-  $("record-actions").replaceChildren();
-  $("action-results").replaceChildren();
-  $("archived-records").replaceChildren();
-  const records = actions?.available ? actions.records : [];
-  $("recovery-summary").textContent = actions?.available
-    ? `${records.length} active records available for review (up to 100)`
-    : "Recovery information unavailable";
-  if (!actions?.available)
-    empty(
-      $("record-actions"),
-      "Recovery information is unavailable until a successful poll initializes the journal.",
-    );
-  for (const record of records) {
-    const row = node("article", undefined, "work");
-    const head = node("div", undefined, "work-head");
-    const button = node("button", "Forget record");
-    button.type = "button";
-    const queued = actions.requests.some(
-      (request) =>
-        request.record_id === record.id && request.state === "queued",
-    );
-    button.disabled = queued;
-    if (queued) button.textContent = "Queued";
-    button.addEventListener("click", () => {
-      selectedRecord = record;
-      $("forget-name").textContent = record.name;
-      $("forget-dialog").showModal();
-    });
-    head.append(node("strong", record.name), button);
-    row.append(head, node("p", record.reason, "note"));
-    if (record.retirement_check) {
-      const check = node("p", undefined, "note");
-      check.append(document.createTextNode(`Last retirement check: ${record.retirement_check.detail} · `), stamp(record.retirement_check.at));
-      row.append(check);
-    }
-    $("record-actions").append(row);
-  }
-  if (actions?.available && !records.length)
-    empty($("record-actions"), "No active bookkeeping records.");
-  for (const request of (actions?.requests || []).slice(0, 8)) {
-    $("action-results").append(
-      node(
-        "p",
-        `${request.name || "Record"} · ${request.state}: ${request.message}`,
-        request.state === "refused" ? "note warn" : "note",
-      ),
-    );
-  }
-  for (const record of actions?.archived || []) {
-    const row = node("p", undefined, "note");
-    row.append(
-      document.createTextNode(
-        `${record.name} · ${record.disposition === "verified_absent" ? "Saved absence evidence verified" : "Operator archived; absence not certified"} · `,
-      ),
-      stamp(record.at),
-    );
-    $("archived-records").append(row);
-  }
-  if (!$("archived-records").children.length)
-    empty($("archived-records"), "No records archived yet.");
-}
-
-async function forgetRecord() {
-  if (!selectedRecord) return;
-  activeRequestId = null;
-  const record = selectedRecord;
-  $("forget-confirm").disabled = true;
-  try {
-    const response = await fetch("api/forget", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": current?.csrf_token || "",
-      },
-      body: JSON.stringify({ record_id: record.id, revision: record.revision }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) {
-      const rejection = new Error((await response.text()).trim());
-      rejection.status = response.status;
-      throw rejection;
-    }
-    const result = await response.json();
-    activeRequestId = result.request_id;
-    $("action-notice").textContent =
-      "Archive request queued. Polling will check that the torrent is absent; no files or torrents will be deleted.";
-    $("forget-dialog").close();
-    $("action-notice").scrollIntoView({ block: "nearest" });
-    selectedRecord = null;
-    clearTimeout(actionRefreshTimer);
-    actionRefreshTimer = setTimeout(refresh, 2000);
-    await refresh();
-  } catch (error) {
-    $("action-notice").textContent =
-      error.status >= 400 && error.status < 500
-        ? `Archive request rejected: ${error.message}`
-        : `Archive request not confirmed: ${error.message}. Refresh before trying again; a timed-out request may already be queued.`;
-    $("forget-dialog").close();
-    $("action-notice").className = "note warn";
-    $("action-notice").scrollIntoView({ block: "nearest" });
-  } finally {
-    $("forget-confirm").disabled = false;
-  }
-}
-
 function stamp(at) {
   const time = node("time", timeFormat.format(new Date(at * 1000)));
   time.dateTime = new Date(at * 1000).toISOString();
@@ -207,6 +85,58 @@ function backupDuration(seconds) {
   if (seconds >= 60) return `${Math.floor(seconds/60)}m ${Math.floor(seconds%60)}s`;
   return `${Math.floor(seconds)}s`;
 }
+// SnapRAID fields are cached on OMV and validated by the restricted host agent.
+// No refresh or rendering path issues hardware queries or maintenance commands.
+function renderSnapraid(maintenance, now) {
+  const data = maintenance?.snapraid;
+  const metrics = $("snapraid-metrics"), drives = $("snapraid-drives");
+  metrics.replaceChildren(); drives.replaceChildren();
+  $("snapraid-state").className = "note";
+  $("snapraid-smart").textContent = "";
+  if (!data) {
+    $("snapraid-state").textContent = "Unavailable";
+    $("snapraid-observed").textContent = "Waiting for cached OMV results. Upgrade both host helpers; results appear after the next maintenance observation.";
+    return;
+  }
+  const stale = !Number.isFinite(data.updated_at) || now - data.updated_at > 180 || data.updated_at > now + 60;
+  const running = Object.entries(data.current_jobs || {}).find(([, phase]) => phase === "running");
+  $("snapraid-state").textContent = stale ? "Last-known status · stale" : running ? `Running ${running[0]}` : "Last scheduled observations";
+  $("snapraid-state").className = stale ? "warn" : "note";
+  $("snapraid-observed").replaceChildren(document.createTextNode("Status published "), stamp(data.updated_at),
+    document.createTextNode(" · historical results and samples retain their own observation times."));
+  function metric(label, value, at) {
+    const item = node("div", undefined, "backup-metric");
+    item.append(node("dt", label), node("dd", value));
+    if (Number.isFinite(at)) {
+      const observed = node("p", undefined, "note");
+      observed.append(document.createTextNode("Observed "), stamp(at)); item.append(observed);
+    }
+    metrics.append(item);
+  }
+  for (const job of ["sync", "scrub"]) {
+    const result = data.jobs?.[job];
+    metric(`Last SnapRAID ${job}`, result ? `${result.status === "complete" ? "Successful" : "Failed"} · ${backupDuration(result.seconds)}` : "No recorded result", result?.at);
+  }
+  metric("Array still unscrubbed", Number.isFinite(data.coverage?.unscrubbed_percent) ? `${data.coverage.unscrubbed_percent}%` : "Unavailable", data.coverage?.at);
+  const counts = data.scan?.counts;
+  metric("Last pre-sync scan", counts ? Object.entries(counts).map(([key, value]) => `${key}: ${value}`).join(" · ") : "Unavailable", data.scan?.at);
+  metric("Scan remaining", "Unavailable · no live scan counter");
+  metric("Live job progress / time remaining", running ? `${running[0]} ${stale ? "last observed running" : "running"} · percentage and ETA unavailable` : "No active job reported");
+  const smart = data.smart;
+  if (!smart) {
+    $("snapraid-smart").textContent = "No scheduled array SMART result recorded yet.";
+    return;
+  }
+  $("snapraid-smart").replaceChildren(document.createTextNode(`Last scheduled SMART check${smart.complete ? "" : " · incomplete; health is unverified"}: `), stamp(smart.at));
+  for (const drive of smart.drives || []) {
+    const status = ["good", "warning", "bad"].includes(drive.status) ? drive.status : "unknown";
+    const tile = node("article", undefined, "snapraid-drive " + status);
+    tile.append(node("strong", drive.name), node("span", status[0].toUpperCase() + status.slice(1)));
+    drives.append(tile);
+  }
+  if (!drives.children.length) empty(drives, "Drive inventory unavailable from the last SMART check.");
+}
+
 function renderBackup(maintenance, now) {
   const backup = maintenance?.media_backup;
   const metrics = $("backup-metrics");
@@ -447,7 +377,7 @@ function renderIssues(history) {
 
 function render(data) {
   current = data;
-  renderRecovery(data.record_actions);
+  renderSnapraid(data.maintenance, data.served_at || Date.now()/1000);
   renderRemovalRules(data.removal_rules);
   renderBackup(data.maintenance, data.served_at || Date.now()/1000);
   $("version").textContent = data.version ? "v" + data.version : "—";
@@ -618,51 +548,6 @@ function render(data) {
     $("drives").append(section);
   }
   if (!drives.length) empty($("drives"), "Drive checks are being collected.");
-  $("work-details").replaceChildren();
-  if (!data.journal?.available)
-    empty(
-      $("work-details"),
-      "Journal unavailable" +
-        (data.journal?.detail ? ": " + data.journal.detail : ""),
-    );
-  else {
-    for (const item of data.journal.pending) {
-      const work = node("article", undefined, "work");
-      const head = node("div", undefined, "work-head");
-      head.append(
-        node("strong", item.name),
-        node("span", `${item.app} · ${item.kind} · ${item.phase}`, "warn"),
-      );
-      work.append(head, node("p", item.reason, "note"));
-      $("work-details").append(work);
-    }
-    for (const item of data.journal.holds) {
-      const work = node("article", undefined, "work");
-      const head = node("div", undefined, "work-head");
-      head.append(
-        node("strong", item.name),
-        node("span", `${item.type} · attempt ${item.attempt}`, "warn"),
-      );
-      work.append(
-        head,
-        node(
-          "p",
-          `${item.reason} · Next eligible check: ${fullTimestamp(new Date(item.next_at * 1000))}`,
-          "note",
-        ),
-      );
-      $("work-details").append(work);
-    }
-    for (const item of data.journal.orphan_holds || []) {
-      const work = node("article", undefined, "work");
-      const head = node("div", undefined, "work-head");
-      head.append(node("strong", item.filename || "Orphan cleanup"), node("span", item.title, "warn"));
-      work.append(head, node("p", item.reason, "note"), node("p", item.action, "issue-action"));
-      $("work-details").append(work);
-    }
-    if (!$("work-details").children.length)
-      empty($("work-details"), "No pending deletions or retry holds.");
-  }
   const settings = data.settings;
   $("settings").textContent = settings
     ? `Poll interval ${settings.poll_seconds}s · Import grace ${settings.import_grace_minutes}m · Video validation ${settings.verify_video_content ? "enabled" : "disabled"} · Completed cleanup ${settings.cleanup_leftovers ? "enabled" : "disabled"} · Orphan cleanup ${settings.orphan_cleanup ? "enabled (15m absence)" : "disabled"} · UID:GID ${settings.uid}:${settings.gid}`
@@ -729,8 +614,6 @@ for (const [id, destination] of [
 ]) {
   $(id).addEventListener("click", () => { issuesPage = destination(); renderIssues(current?.history); });
 }
-$("forget-cancel").addEventListener("click", () => $("forget-dialog").close());
-$("forget-confirm").addEventListener("click", forgetRecord);
 render({ ready: false, poll: { healthy: false } });
 refresh();
 setInterval(refresh, 10000);

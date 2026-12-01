@@ -430,3 +430,10 @@ before final SMART/reports, reaping, normal unmount and standby. Power-only fail
 do not turn a completed backup into failure; pending writers and uncertain
 production storage still withhold restoration. Daily USB SMART is non-waking by
 default. Read [USB power and verification](media-backup-power.md) before changes.
+
+## Cached dashboard results
+
+Version 3.3 publishes bounded last sync/scrub results, coverage, pre-sync scan
+counts and scheduled array SMART health independently of USB backup enablement.
+Upgrade both helpers outside maintenance; no journal reset or extra disk probes
+are needed. See [dashboard data and limitations](status-web.md#snapraid-dashboard-v33).

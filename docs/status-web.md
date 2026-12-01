@@ -218,3 +218,52 @@ errors and historical measurement timestamps/temperatures. Never issue power,
 SMART, mount or capacity probes while rendering/requesting status. Verify sleeping,
 disconnected, unsupported-probe and stale states on desktop/mobile; monthly size/
 timestamp results must not claim checksum verification.
+
+## SnapRAID dashboard (v3.3)
+
+Layout order: SnapRAID results & drive health, Activity overview / Pending work,
+then Storage maintenance & media backup. Deletion & retry details and Record
+recovery are removed, including their browser action handlers and archive dialog.
+The archive endpoint, automatic retirement and private evidence remain compatible.
+Earlier sections describing these removed panels are historical backend contracts,
+not instructions to recreate them.
+
+OMV projects cached journal observations into `snapraid_status` and retains the
+last sync and scrub outcomes independently across sessions. Manual USB sessions
+do not create synthetic sync results from their scheduling placeholder. Successful durations
+use the existing job timings; completed failed script attempts have separately
+recorded elapsed seconds. Unlaunched/interrupted/legacy durations stay unavailable.
+Job result timestamps mean observed results, not reconstructed completion dates.
+The last scan's numeric diff counts describe **the pre-sync observation**, not
+current pending changes. Scrub coverage uses the existing healthy status parser;
+a failed new reading displays unavailable, without changing catch-up policy.
+The helpers have no reliable live scan counter, job percentage or ETA: display
+unavailable rather than infer them from historical timings. The active phase is
+published before execution, and final/failure observations at the end of a tick.
+
+The last scheduled SMART check supplies logical array drive labels and classified
+health, including mapped drives whose readings failed. Good/warning/bad use the
+approved green/yellow/red tints and visible text; incomplete checks show Unknown
+except for positively observed bad drives. Failed discovery retains known drive
+labels as Unknown. No device paths, serials or raw error strings are published.
+Each reading keeps its observation timestamp; a new publication is not a new
+SMART check. Historical readings remain explicit; publications older than 180
+seconds are marked stale, as during a long synchronous SnapRAID job.
+
+`array_status:BASE64 SESSION` is an additive, read-only, session-matched verb on
+the existing restricted SSH channel. The agent validates fixed keys, numeric
+bounds, enumerated phases/health, at most 64 logical drive labels (256 characters
+of a restricted printable alphabet each) and an 8-KiB public payload before
+saving the marker. No Docker control, inspection or hardware query is triggered
+by this verb. HTTP reads still only read the bounded marker. Array publication has a 30-second SSH deadline. Publication failures
+warn and cannot authorize/block jobs or restoration. USB enablement is irrelevant.
+
+Upgrade the media host helper/container first, then the OMV helper with the normal
+installers **outside active maintenance**. Older peers reject the additive verb;
+the card stays unavailable until both helpers are upgraded and a maintenance tick
+publishes observations. Existing journals are extended in place; never reset them.
+No configuration, new schedule, privileges or mounts are required.
+
+Validate `tests/test_snapraid_dashboard.py`, maintenance/protocol tests, status
+HTTP tests and the full root suite. Browser-check desktop/mobile order, tints,
+missing/incomplete/stale observations, malicious text, refresh and pagination.

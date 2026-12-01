@@ -32,22 +32,13 @@
         class="services"
         aria-label="Service connections"
       ></section>
-      <section class="panel backup-panel" aria-labelledby="backup-title">
-        <div class="section-head">
-          <div><h2 id="backup-title">Storage maintenance &amp; media backup</h2>
-          <p class="note">Weekly mirror after the session’s SnapRAID jobs · read-only status</p></div>
-          <span id="backup-state" role="status">Not configured</span>
-        </div>
-        <p id="backup-schedule" class="note">Waiting for OMV status.</p>
-        <dl id="backup-metrics" class="backup-metrics"></dl>
-        <div id="backup-progress"></div>
-        <details id="backup-details"><summary>Backup coverage, USB health &amp; history</summary>
-          <div id="backup-coverage" class="backup-coverage"></div>
-          <dl id="backup-counts" class="backup-metrics"></dl>
-          <div id="backup-temperature" class="backup-temperature"></div>
-          <dl id="backup-health" class="backup-metrics"></dl>
-          <div id="backup-history" class="note"></div>
-        </details>
+      <section class="panel snapraid-panel" aria-labelledby="snapraid-title">
+        <div class="section-head"><h2 id="snapraid-title">SnapRAID results &amp; drive health</h2>
+          <span id="snapraid-state" role="status">Waiting for OMV</span></div>
+        <p id="snapraid-observed" class="note">Cached scheduled observations · read-only status</p>
+        <dl id="snapraid-metrics" class="backup-metrics"></dl>
+        <p id="snapraid-smart" class="note"></p>
+        <div id="snapraid-drives" class="snapraid-drives"></div>
       </section>
       <div class="main-grid">
         <section class="panel activity-panel">
@@ -97,13 +88,29 @@
           <div id="torrent-states" class="note"></div>
         </section>
       </div>
+      <section class="panel backup-panel" aria-labelledby="backup-title">
+        <div class="section-head">
+          <div><h2 id="backup-title">Storage maintenance &amp; media backup</h2>
+          <p class="note">Weekly mirror after the session’s SnapRAID jobs · read-only status</p></div>
+          <span id="backup-state" role="status">Not configured</span>
+        </div>
+        <p id="backup-schedule" class="note">Waiting for OMV status.</p>
+        <dl id="backup-metrics" class="backup-metrics"></dl>
+        <div id="backup-progress"></div>
+        <details id="backup-details"><summary>Backup coverage, USB health &amp; history</summary>
+          <div id="backup-coverage" class="backup-coverage"></div>
+          <dl id="backup-counts" class="backup-metrics"></dl>
+          <div id="backup-temperature" class="backup-temperature"></div>
+          <dl id="backup-health" class="backup-metrics"></dl>
+          <div id="backup-history" class="note"></div>
+        </details>
+      </section>
       <div class="bottom-grid">
         <section class="panel">
           <h2>Warnings &amp; errors</h2>
           <p class="note">
             Last 24 hours · 10 per page · identical events grouped with repeat counts.
-            Up to 100 warning groups and 100 error groups. Counts include repeats;
-            archiving a record does not erase historical events.
+            Up to 100 warning groups and 100 error groups. Counts include repeats.
           </p>
           <div id="issues"></div>
           <nav class="activity-pagination" aria-label="Warning and error pages">
@@ -124,15 +131,6 @@
           </p>
         </section>
       </div>
-      <section class="panel work-panel">
-        <div class="section-head">
-          <h2>Deletion &amp; retry details</h2>
-          <span class="note"
-            >Up to 50 pending downloads and 25 holds of each kind</span
-          >
-        </div>
-        <div id="work-details"></div>
-      </section>
       <section class="panel work-panel" aria-labelledby="removal-title">
         <div class="section-head">
           <h2 id="removal-title">Removal rules</h2>
@@ -149,26 +147,6 @@
           <ul id="removal-rule-notes" class="note"></ul>
         </details>
       </section>
-      <section class="panel work-panel" aria-labelledby="recovery-title">
-        <h2 id="recovery-title">Record recovery</h2>
-        <p class="note">
-          Records retire automatically when qBittorrent and every saved path
-          confirm absence. Forget record archives bookkeeping only, including in
-          dry run. It does not delete files or mark cleanup successful. When orphan cleanup is
-          enabled, unowned files are removed automatically after 15 minutes;
-          Forget record is not needed for that cleanup.
-        </p>
-        <p id="action-notice" role="status" class="note"></p>
-        <details id="recovery-list">
-          <summary id="recovery-summary">Records available for review</summary>
-          <div id="record-actions"></div>
-        </details>
-        <div id="action-results"></div>
-        <details>
-          <summary>Recently archived records</summary>
-          <div id="archived-records"></div>
-        </details>
-      </section>
       <footer>
         <span
           >Auto-refresh every 10 seconds
@@ -178,19 +156,5 @@
       </footer>
       <p class="note settings" id="settings"></p>
     </main>
-    <dialog id="forget-dialog" aria-labelledby="forget-title">
-      <h2 id="forget-title">Forget record?</h2>
-      <p id="forget-name"></p>
-      <p>
-        This archives the record and stops its retries without checking whether
-        files remain. It does not delete files or torrents and cannot mark the
-        download as successfully cleaned. The download must no longer be in
-        qBittorrent.
-      </p>
-      <div class="dialog-actions">
-        <button id="forget-cancel" type="button" autofocus>Cancel</button
-        ><button id="forget-confirm" type="button">Archive record</button>
-      </div>
-    </dialog>
   </body>
 </html>
