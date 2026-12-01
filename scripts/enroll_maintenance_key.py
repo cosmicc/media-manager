@@ -31,7 +31,7 @@ def enroll(value: str) -> None:
             raise ValueError("Run the media installer first; the dedicated SSH home is not ready")
     path = home / ".ssh/authorized_keys"
     previous = None
-    command = 'restrict,command="/usr/bin/sudo -n /usr/local/sbin/torrent-guard-maintenance agent \\"$SSH_ORIGINAL_COMMAND\\"" '
+    command = 'restrict,command="/usr/bin/sudo -n /usr/local/sbin/media-maintenance agent \\"$SSH_ORIGINAL_COMMAND\\"" '
     desired = command + value + "\n"
     if os.path.lexists(path):
         info = path.lstat()

@@ -28,7 +28,7 @@ import urllib.parse
 import uuid
 from zoneinfo import ZoneInfo
 
-# Host installation retains the extensionless torrent-guard-maintenance name.
+# Host installation uses the extensionless media-maintenance command.
 # Backup sidecars import this module by its source name; reuse the running
 # coordinator so lazy imports resolve without loading a second set of globals.
 if __name__ == "__main__":
@@ -1010,7 +1010,7 @@ class RemoteCoordinator(Coordinator):
                    "Maintenance hold active; automatic restart withheld; upgrade blocked.\n"
                    "On OMV: inspect job logs and fix the cause. Once no SnapRAID/guarded jobs "
                    "are running, authorize retry:\n"
-                   "sudo /usr/local/sbin/torrent-guard-maintenance retry --confirm-jobs-stopped")
+                   "sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped")
         self.notify(event, "SnapRAID maintenance needs attention", message, status=True)
 
     def notify_pre_sync_blocked(self) -> None:

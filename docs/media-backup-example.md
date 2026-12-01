@@ -11,7 +11,7 @@ After upgrading the media host and then OMV outside active maintenance, migrate
 on **OMV** with the verified existing physical device override:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-migrate --confirm --enable-backup \
+sudo /usr/local/sbin/media-maintenance backup-migrate --confirm --enable-backup \
   --smart-device /dev/disk/by-id/usb-VENDOR_MODEL_SERIAL-0:0 \
   --smart-device-type sat
 ```
@@ -89,10 +89,10 @@ existing 24 TB XFS USB filesystem; do not add it to mergerfs or SnapRAID.
 Check before unattended use:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-preview
-sudo /usr/local/sbin/torrent-guard-maintenance backup-health
-sudo /usr/local/sbin/torrent-guard-maintenance backup-notify-test
-sudo /usr/local/sbin/torrent-guard-maintenance backup-status
+sudo /usr/local/sbin/media-maintenance backup-preview
+sudo /usr/local/sbin/media-maintenance backup-health
+sudo /usr/local/sbin/media-maintenance backup-notify-test
+sudo /usr/local/sbin/media-maintenance backup-status
 ```
 
 Use the [main guide](media-backup.md) for coordinated manual runs, cancellation,

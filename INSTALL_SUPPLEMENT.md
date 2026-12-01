@@ -947,7 +947,7 @@ reads back OMV's assigned ID, and migrates direct schedules afterward.
 
 For v2.3 recovery, create one disabled root every-minute coordinator through
 OMV's native new-object defaults (or its Scheduled Jobs UI), with the command
-`/usr/local/sbin/torrent-guard-maintenance tick`. Then rerun the OMV installer:
+`/usr/local/sbin/media-maintenance tick`. Then rerun the OMV installer:
 it recognizes the existing UUID, preserves its original-job receipt and handles
 the remaining migration and cron deployment. Creating the disabled entry does
 not start SnapRAID or enable a job. Do not replace configuration XML manually,

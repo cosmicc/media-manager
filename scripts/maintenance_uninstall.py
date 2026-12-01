@@ -20,10 +20,10 @@ from typing import Callable
 
 if __package__:
     from .install_prompts import ask_with_help
-    from .maintenance_install import ARRAY_HELPER, HELPER, USER, InstallError, Installer, Paths
+    from .maintenance_install import ARRAY_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 else:
     from install_prompts import ask_with_help
-    from maintenance_install import ARRAY_HELPER, HELPER, USER, InstallError, Installer, Paths
+    from maintenance_install import ARRAY_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 
@@ -122,7 +122,7 @@ class Uninstaller:
             except (FileNotFoundError, ProcessLookupError):
                 continue
             names = [Path(os.fsdecode(arg)).name for arg in args if arg]
-            if any(name in ("torrent-guard-maintenance", "snapraid", "snapraid-guarded-sync", "snapraid-guarded-scrub", "snapraid-guarded", "smartctl") for name in names):
+            if any(name in ("media-maintenance", "torrent-guard-maintenance", "snapraid", "snapraid-guarded-sync", "snapraid-guarded-scrub", "snapraid-guarded", "smartctl") for name in names):
                 found.append(process.name)
             elif "maintenance.py" in names and any(command in names for command in ("tick", "agent", "retry")):
                 found.append(process.name)
@@ -147,7 +147,7 @@ class Uninstaller:
             for line in self.contents(path).decode(errors="replace").splitlines():
                 if line.lstrip().startswith("#"):
                     continue
-                if re.search(r"(?:/usr/local/sbin/)?torrent-guard-maintenance\s+tick(?:\s|$)", line):
+                if re.search(r"(?:/usr/local/sbin/)?(?:media-maintenance|torrent-guard-maintenance)\s+tick(?:\s|$)", line):
                     enabled.append(path)
                     break
         return enabled
@@ -228,19 +228,19 @@ class Uninstaller:
             if self.details(sudo_file) is not None:
                 for line in self.contents(sudo_file).decode().splitlines():
                     if line.strip() and not line.lstrip().startswith("#") and not (
-                            line.split()[0] == USER and HELPER + " agent" in line):
+                            line.split()[0] == USER and any(helper + " agent" in line for helper in (HELPER, LEGACY_HELPER))):
                         raise InstallError("Dedicated sudo file contains unrelated rules; left unchanged")
             self.add_file(sudo_file)
         else:
             from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
             health_cron = self.paths.path(HEALTH_CRON)
             if self.details(health_cron) is not None:
-                if self.contents(health_cron) not in (HEALTH_SCHEDULE.encode(), HEALTH_SCHEDULE.replace('media-manager', 'Torrent Guard').encode()):
+                if self.contents(health_cron) not in {value.replace(HELPER, helper).encode() for value in (HEALTH_SCHEDULE, HEALTH_SCHEDULE.replace('media-manager', 'Torrent Guard')) for helper in (HELPER, LEGACY_HELPER)}:
                     raise InstallError('USB health cron differs; preserve for review')
                 self.add_file(health_cron)
             watch_cron = self.paths.path(WATCH_CRON)
             if self.details(watch_cron) is not None:
-                if self.contents(watch_cron) not in (WATCH_SCHEDULE.encode(), WATCH_SCHEDULE.replace('media-manager', 'Torrent Guard').encode()):
+                if self.contents(watch_cron) not in {value.replace(HELPER, helper).encode() for value in (WATCH_SCHEDULE, WATCH_SCHEDULE.replace('media-manager', 'Torrent Guard')) for helper in (HELPER, LEGACY_HELPER)}:
                     raise InstallError('Array monitor cron file differs; preserve it for review')
                 self.add_file(watch_cron)
             watch_private = self.paths.path(str(WATCH_DIRECTORY))
@@ -285,6 +285,7 @@ class Uninstaller:
                 raise InstallError("Array helper path contains an unrelated file; preserved for review")
             self.add_file(module)
         self.add_file(self.paths.path(HELPER))
+        self.add_file(self.paths.path(LEGACY_HELPER))
         self.directory(private, {"state.json", "lock", "setup.json"} if role == "omv" else {"state.json", "lock"})
         self.add_file(private / "state.json")
         self.add_file(private / "lock")

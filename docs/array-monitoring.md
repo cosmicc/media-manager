@@ -9,7 +9,7 @@ active maintenance; rebuilding Guard alone does not install this host feature.
 The dedicated root cron file `/etc/cron.d/torrent-guard-array-watch` runs:
 
 ```bash
-/usr/local/sbin/torrent-guard-maintenance watch-array
+/usr/local/sbin/media-maintenance watch-array
 ```
 
 This job is separate from OMV's coordinated sync/scrub job. Disabling that job

@@ -91,12 +91,12 @@ outside active maintenance; no configuration or journal reset is needed.
 3. On OMV, run:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-migrate --confirm --enable-backup \
+sudo /usr/local/sbin/media-maintenance backup-migrate --confirm --enable-backup \
   --smart-device /dev/disk/by-id/YOUR_VERIFIED_USB_DISK --smart-device-type sat
-sudo /usr/local/sbin/torrent-guard-maintenance backup-status
-sudo /usr/local/sbin/torrent-guard-maintenance backup-preview
-sudo /usr/local/sbin/torrent-guard-maintenance backup-health
-sudo /usr/local/sbin/torrent-guard-maintenance backup-notify-test
+sudo /usr/local/sbin/media-maintenance backup-status
+sudo /usr/local/sbin/media-maintenance backup-preview
+sudo /usr/local/sbin/media-maintenance backup-health
+sudo /usr/local/sbin/media-maintenance backup-notify-test
 ```
 
 Use the physical whole-disk by-id path, not a partition suffix. The override must
@@ -129,7 +129,7 @@ all existing SSH, Pushover and SnapRAID settings. Register every physical data
 mount explicitly:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-register --confirm \
+sudo /usr/local/sbin/media-maintenance backup-register --confirm \
   --backup-mount /actual/usb/mount \
   --require-mount /actual/data1/mount --require-mount /actual/data2/mount
 ```
@@ -201,7 +201,7 @@ SMART failure remain blockers. After investigating hardware and preserving repor
 explicitly acknowledge a new healthy baseline:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-acknowledge --confirm
+sudo /usr/local/sbin/media-maintenance backup-acknowledge --confirm
 ```
 
 This archives the old baseline. It cannot accept current pending/uncorrectable
@@ -221,11 +221,11 @@ or a possibly live worker retain the maintenance hold. Never delete journals or
 manually clear the hold to bypass these checks.
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-cancel
+sudo /usr/local/sbin/media-maintenance backup-cancel
 # If the coordinator/host crashed, inspect actual processes/storage first:
-sudo /usr/local/sbin/torrent-guard-maintenance backup-recover --confirm
+sudo /usr/local/sbin/media-maintenance backup-recover --confirm
 # After safe restoration and correcting the cause, enter a new coordinated hold:
-sudo /usr/local/sbin/torrent-guard-maintenance backup-retry
+sudo /usr/local/sbin/media-maintenance backup-retry
 ```
 
 `backup-cancel` uses PID identity and a Linux pidfd, so it cannot signal a reused
@@ -242,13 +242,13 @@ manual execution creates the same remote app hold as weekly execution and reject
 an already active session.
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance status
-sudo /usr/local/sbin/torrent-guard-maintenance backup-status
-sudo /usr/local/sbin/torrent-guard-maintenance backup-preview
-sudo /usr/local/sbin/torrent-guard-maintenance backup-run
-sudo /usr/local/sbin/torrent-guard-maintenance backup-verify
-sudo /usr/local/sbin/torrent-guard-maintenance backup-verify --full
-sudo /usr/local/sbin/torrent-guard-maintenance backup-health
+sudo /usr/local/sbin/media-maintenance status
+sudo /usr/local/sbin/media-maintenance backup-status
+sudo /usr/local/sbin/media-maintenance backup-preview
+sudo /usr/local/sbin/media-maintenance backup-run
+sudo /usr/local/sbin/media-maintenance backup-verify
+sudo /usr/local/sbin/media-maintenance backup-verify --full
+sudo /usr/local/sbin/media-maintenance backup-health
 sudo tail -f /var/lib/torrent-guard-media-backup/backup.log
 ```
 
@@ -296,7 +296,7 @@ not sent as unrestricted privileged status data.
 Only after a successful **integrated coordinated** backup and hardware validation:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-cleanup-legacy --confirm
+sudo /usr/local/sbin/media-maintenance backup-cleanup-legacy --confirm
 ```
 
 Cleanup refuses active services and removes only byte-identical archived legacy
@@ -308,7 +308,7 @@ old executable.
 To roll back outside maintenance:
 
 ```bash
-sudo /usr/local/sbin/torrent-guard-maintenance backup-rollback --confirm
+sudo /usr/local/sbin/media-maintenance backup-rollback --confirm
 ```
 
 Rollback disables integrated backup and legacy timers, restores archived legacy

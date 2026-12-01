@@ -50,7 +50,7 @@ HEALTH_CRON = "/etc/cron.d/torrent-guard-media-backup-health"
 # The persistent date slot makes 07:00 DST-safe without relying on CRON_TZ support.
 HEALTH_SCHEDULE = (
     "# media-manager USB health; Eastern schedule checked by the command\n"
-    "* * * * * root /usr/local/sbin/torrent-guard-maintenance backup-daily-health\n"
+    "* * * * * root /usr/local/sbin/media-maintenance backup-daily-health\n"
 )
 
 

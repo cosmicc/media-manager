@@ -121,7 +121,8 @@ function renderSnapraid(maintenance, now) {
     const result = data.jobs?.[job];
     metric(`Last SnapRAID ${job}`, result ? `${result.status === "complete" ? "Successful" : "Failed"} · ${backupDuration(result.seconds)}` : "No recorded result", result?.at);
   }
-  metric("Array still unscrubbed", Number.isFinite(data.coverage?.unscrubbed_percent) ? `${data.coverage.unscrubbed_percent}%` : "Unavailable", data.coverage?.at);
+  if (Number.isFinite(data.coverage?.unscrubbed_percent))
+    metric("Array still unscrubbed", `${data.coverage.unscrubbed_percent}%`, data.coverage.at);
   const counts = data.scan?.counts;
   const scanRows = counts ? Object.entries(counts).filter(([key, value]) => key !== "equal" && Number.isFinite(value) && value > 0) : [];
   const scan = metric("Last pre-sync scan", counts ? "No changes recorded" : "Unavailable", data.scan?.at);
@@ -130,8 +131,7 @@ function renderSnapraid(maintenance, now) {
     for (const [key, value] of scanRows)
       values.append(node("div", `${key[0].toUpperCase() + key.slice(1)}: ${value}`));
   }
-  metric("Scan remaining", "Unavailable · no live scan counter");
-  metric("Live job progress / time remaining", running ? `${running[0]} ${stale ? "last observed running" : "running"} · percentage and ETA unavailable` : "No active job reported");
+
   const smart = data.smart;
   if (!smart) {
     $("snapraid-smart").textContent = "No scheduled array SMART result recorded yet.";
@@ -147,6 +147,35 @@ function renderSnapraid(maintenance, now) {
   if (!drives.children.length) empty(drives, "Drive inventory unavailable from the last SMART check.");
 }
 
+// Classify the newest cached measurement, never a power observation or fresh probe.
+// A newer failed/unavailable reading must not fall back to an older green result.
+function usbSmartObservation(backup) {
+  const reports = [backup?.progress, backup?.last_health, backup?.last_run, backup?.last_success]
+    .filter(report => report?.health?.final?.status)
+    .map(report => ({report, at: Math.max(...[report.updated_at, report.finished_at,
+      ...(report.health.temperature_history || []).map(sample => sample.at)].filter(Number.isFinite), 0)}))
+    .sort((a, b) => b.at - a.at);
+  if (!reports.length) return {status: "unknown"};
+  const {report, at} = reports[0], health = report.health, sample = health.final;
+  let status = "unknown";
+  if (sample.status === "failed" || (sample.status === "passed" && (health.failed || sample.pending > 0 || sample.uncorrectable > 0))) status = "bad";
+  else if (sample.status === "passed") {
+    const counters = ["pending", "uncorrectable", "reallocated", "crc", "timeout_3", "hardware_resets", "command_resets"];
+    status = counters.some(key => Number.isFinite(sample[key]) && sample[key] > 0)
+      || (Number.isFinite(sample.temperature_c) && sample.temperature_c >= (backup.temperature_warn_c ?? 45)) ? "warning" : "good";
+  }
+  return {status, at};
+}
+
+function renderUsbSmart(backup) {
+  const observation = usbSmartObservation(backup), drives = $("usb-smart-drives");
+  const tile = node("article", undefined, "snapraid-drive " + observation.status);
+  tile.append(node("strong", "USB media backup"), node("span", observation.status[0].toUpperCase() + observation.status.slice(1)));
+  const note = node("p", "Last cached SMART result", "note");
+  if (observation.at > 0) note.append(document.createTextNode(" · observed "), stamp(observation.at));
+  tile.append(note); drives.replaceChildren(tile);
+}
+
 function renderUsbPower(power) {
   const summary = $("usb-power-summary"); summary.replaceChildren();
   if (!power) { summary.textContent = "USB drive status unavailable."; return; }
@@ -160,6 +189,7 @@ function renderUsbPower(power) {
 function renderBackup(maintenance, now) {
   const backup = maintenance?.media_backup;
   renderUsbPower(backup?.power_management);
+  renderUsbSmart(backup);
   const metrics = $("backup-metrics");
   for (const id of ["backup-metrics", "backup-progress", "backup-coverage", "backup-counts", "backup-temperature", "backup-health", "backup-history"])
     $(id).replaceChildren();
@@ -201,7 +231,8 @@ function renderBackup(maintenance, now) {
   metric(metrics, "Current file", active ? progress.current_file || "Inventory / finalization" : "—");
   metric(metrics, "Current file progress", active ? size(progress.file_bytes) + " / " + size(progress.file_size) : "—");
   metric(metrics, "Files copied / planned", reading.files_planned == null ? "—" : `${reading.files_completed ?? 0} / ${reading.files_planned}`);
-  metric(metrics, "Estimated remaining", active ? backupDuration(reading.eta_seconds) : "—");
+  if (active && Number.isFinite(reading.eta_seconds))
+    metric(metrics, "Estimated remaining", backupDuration(reading.eta_seconds));
   if (Number.isFinite(reading.planned_bytes) && reading.planned_bytes > 0) {
     const bar = node("progress"); bar.max = reading.planned_bytes;
     bar.value = Math.min(reading.bytes_transferred || 0, bar.max);
@@ -210,8 +241,9 @@ function renderBackup(maintenance, now) {
   }
   for (const [key, label] of [["movies", "Movies"], ["tv_shows", "Television"]]) {
     const value = reading.coverage?.[key];
+    if (!Number.isFinite(value)) continue;
     const row = node("div");
-    row.append(node("p", `${label} coverage · ${value == null ? "unavailable" : value.toFixed(1) + "%"}`));
+    row.append(node("p", `${label} coverage · ${value.toFixed(1)}%`));
     if (Number.isFinite(value)) {
       const bar = node("progress"); bar.max = 100; bar.value = value;
       bar.setAttribute("aria-label", label + " backup coverage"); row.append(bar);
