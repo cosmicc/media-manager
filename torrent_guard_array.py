@@ -490,6 +490,7 @@ def save_samples(path: Path, samples: list[dict], session: str) -> None:
 def check_smart_health(config_path: str, directory: Path, session: str, timeout: int = 30) -> dict:
     """Read all physical array disks without tests; incomplete/critical health holds apps."""
     samples, errors = [], []
+    drive_roles = []
     deadline = time.monotonic() + 300
 
     def budget(limit: int) -> float:
@@ -509,6 +510,7 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
         if not devices.complete or devices.code:
             raise ArrayCheckError('SnapRAID physical device mapping is unavailable.')
         mapping = array_devices(devices.output)
+        drive_roles = [entry['roles'] for entry in mapping.values()]
         for device, entry in mapping.items():
             label = ','.join(entry['roles'])
             try:
@@ -538,7 +540,7 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
         errors.append(str(error))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
         errors.append('Array SMART/history check incomplete; inspect OMV tools, guarded preflight and private state.')
-    return {'samples': samples, 'errors': errors, 'critical': any(sample['critical'] for sample in samples),
+    return {'samples': samples, 'drive_roles': drive_roles, 'errors': errors, 'critical': any(sample['critical'] for sample in samples),
             'complete': not errors, 'at': time.time()}
 
 

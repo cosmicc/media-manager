@@ -14,6 +14,7 @@ import hashlib
 import http.client
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -200,11 +201,105 @@ def read_maintenance(state_db: str | Path) -> dict:
             raise ValueError("invalid maintenance status")
         return {"active": data["active"], "detail": data["detail"],
                 "updated_at": data.get("updated_at"), "timezone": "America/New_York",
-                **({'media_backup': data['media_backup']} if isinstance(data.get('media_backup'), dict) else {})}
+                **({'media_backup': data['media_backup']} if isinstance(data.get('media_backup'), dict) else {}),
+                **({'snapraid': validate_array_status(data['snapraid'])} if 'snapraid' in data else {})}
     except FileNotFoundError:
         return {"active": False, "detail": "Maintenance coordinator not installed"}
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return {"active": True, "detail": "Maintenance status unreadable; processing suspended for safety"}
+
+
+def validate_array_status(data: dict) -> dict:
+    """Validate the small, fixed public SnapRAID schema at the SSH boundary."""
+    def number(value, maximum=10**12):
+        return type(value) in (int, float) and 0 <= value <= maximum and math.isfinite(value)
+
+    def fields(value, allowed):
+        if not isinstance(value, dict) or set(value) - set(allowed):
+            raise ValueError("Invalid array status fields")
+
+    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart"))
+    if not number(data.get("updated_at")):
+        raise ValueError("Invalid array status timestamp")
+    fields(data.get("jobs", {}), ("sync", "scrub"))
+    for result in data.get("jobs", {}).values():
+        fields(result, ("status", "at", "seconds"))
+        if (result.get("status") not in ("complete", "failed") or not number(result.get("at"))
+                or result.get("seconds") is not None and not number(result["seconds"])):
+            raise ValueError("Invalid array job result")
+    fields(data.get("current_jobs", {}), ("sync", "scrub"))
+    if any(phase not in ("pending", "running", "complete", "failed")
+           for phase in data.get("current_jobs", {}).values()):
+        raise ValueError("Invalid array job phase")
+    if "coverage" in data:
+        value = data["coverage"]
+        fields(value, ("at", "unscrubbed_percent"))
+        if not number(value.get("at")) or (value.get("unscrubbed_percent") is not None
+                and not number(value["unscrubbed_percent"], 100)):
+            raise ValueError("Invalid array coverage")
+    if "scan" in data:
+        from torrent_guard_array import DIFF_KEYS
+        value = data["scan"]
+        fields(value, ("at", "counts"))
+        fields(value.get("counts"), DIFF_KEYS)
+        if not number(value.get("at")) or any(type(n) is not int or not number(n) for n in value["counts"].values()):
+            raise ValueError("Invalid pre-sync scan")
+    if "smart" in data:
+        value = data["smart"]
+        fields(value, ("at", "complete", "drives"))
+        if (not number(value.get("at")) or type(value.get("complete")) is not bool
+                or not isinstance(value.get("drives"), list) or len(value["drives"]) > 64):
+            raise ValueError("Invalid array SMART report")
+        for drive in value["drives"]:
+            fields(drive, ("name", "status"))
+            if (not isinstance(drive.get("name"), str)
+                    or not re.fullmatch(r"[A-Za-z0-9_.+, -]{1,256}", drive["name"])
+                    or drive.get("status") not in ("good", "warning", "bad", "unknown")):
+                raise ValueError("Invalid array drive status")
+    if len(json.dumps(data).encode()) > 8192:
+        raise ValueError("Oversized array status")
+    return data
+
+
+def array_snapshot(state: dict) -> dict:
+    """Project cached private observations without paths, serials or diagnostics.
+
+    Retain each job's last outcome independently, so a sync-only session cannot
+    erase the previous scrub. Publication timestamps never refresh sample dates.
+    """
+    result = json.loads(json.dumps(state.get("snapraid_status", {})))
+    result["updated_at"] = time.time()
+    jobs = result.setdefault("jobs", {})
+    result["current_jobs"] = {job: phase for job, phase in state.get("jobs", {}).items()
+                              if job in ("sync", "scrub") and not state.get("backup_only")}
+    for job, phase in result["current_jobs"].items():
+        if phase in ("complete", "failed"):
+            # A result belongs to this session, even when its phase matches yesterday.
+            at = state.setdefault("array_result_at", {}).setdefault(job, time.time())
+            seconds = state.get("job_observed_seconds", {}).get(job)
+            if seconds is None and phase == "complete":
+                seconds = state.get("job_elapsed_seconds", {}).get(job)
+            jobs[job] = {"status": phase, "at": at, "seconds": seconds}
+    if isinstance(state.get("array_coverage"), dict):
+        result["coverage"] = state["array_coverage"]
+    gate = state.get("pre_sync")
+    if isinstance(gate, dict) and isinstance(gate.get("counts"), dict):
+        result["scan"] = {"at": state.setdefault("array_scan_at", time.time()), "counts": gate["counts"]}
+    report = state.get("smart_report")
+    if isinstance(report, dict):
+        samples = report.get("samples", [])
+        drives = {}
+        if not report.get("complete"):
+            drives.update({row["name"]: "unknown" for row in result.get("smart", {}).get("drives", [])})
+        for roles in report.get("drive_roles", []):
+            drives[",".join(roles)] = "unknown"
+        for sample in samples:
+            name = ",".join(sample["roles"])
+            drives[name] = ("bad" if sample.get("critical") else "unknown" if not report.get("complete")
+                            else "warning" if sample.get("warnings") else "good")
+        result["smart"] = {"at": report["at"], "complete": report["complete"],
+                           "drives": [{"name": name, "status": status} for name, status in sorted(drives.items())]}
+    return validate_array_status(result)
 
 
 def atomic_json(path: Path, data: dict, mode: int) -> None:
@@ -268,6 +363,7 @@ class Coordinator:
             "detail": self.state["detail"],
             "updated_at": time.time(),
             **({'media_backup': self.state['media_backup']} if 'media_backup' in self.state else {}),
+            **({'snapraid': self.state['snapraid']} if 'snapraid' in self.state else {}),
         }, 0o644)
 
     def docker(self, *arguments: str) -> str:
@@ -349,6 +445,8 @@ class Coordinator:
         # must never inherit an earlier attempt's completed duration.
         timings = self.state.setdefault("job_elapsed_seconds", {})
         timings.pop(job, None)
+        self.state.setdefault("job_observed_seconds", {}).pop(job, None)
+        self.state.setdefault("array_result_at", {}).pop(job, None)
         self.state["jobs"][job] = "running"
         self.state["detail"] = "Running SnapRAID " + job
         self.save()
@@ -366,6 +464,7 @@ class Coordinator:
             self.state["job_failure"] = {"job": job, "kind": "launch", "at": time.time()}
             self.save()
             raise MaintenanceError("Could not execute SnapRAID " + job) from exc
+        self.state.setdefault("job_observed_seconds", {})[job] = duration
         self.state["jobs"][job] = "complete" if result.returncode == 0 else "failed"
         if result.returncode:
             self.state["job_failure"] = {"job": job, "kind": "exit", "exit_code": result.returncode,
@@ -708,6 +807,7 @@ class RemoteCoordinator(Coordinator):
         """Read fresh full status off the array; retain its display summary in memory."""
         self.status_snapshot = read_snapraid_status(self.status_config(), self.snapraid_status_timeout)
         percent = self.status_snapshot.unscrubbed_percent()
+        self.state["array_coverage"] = {"at": time.time(), "unscrubbed_percent": percent}
         policy = self.state["scrub_policy"]
         problem = percent is None
         new_problem = problem and not policy.get("status_problem", False)
@@ -911,6 +1011,7 @@ class RemoteCoordinator(Coordinator):
 
     def job_environment(self, job: str) -> dict | None:
         """Keep the same percentage guard in the final guarded sync recheck."""
+        self.publish_array()
         if job == "sync" and self.state.get("array_checks_v1"):
             return {**os.environ, "MEDIA_MANAGER_DIFF_MAX_PERCENT": str(self.state["diff_max_changed_percent"])}
         return None
@@ -935,7 +1036,11 @@ class RemoteCoordinator(Coordinator):
         self.save()
 
     def save(self) -> None:
-        """OMV stores job phases locally; only the remote agent publishes status."""
+        """Save recovery intent; cached dashboard projection cannot affect job safety."""
+        try:
+            self.state["snapraid_status"] = array_snapshot(self.state)
+        except (ValueError, TypeError, KeyError):
+            LOG.warning("SnapRAID dashboard projection unavailable; private observations retained")
         atomic_json(self.path, self.state, 0o600)
 
     def remote(self, action: str) -> dict:
@@ -945,11 +1050,11 @@ class RemoteCoordinator(Coordinator):
         command = ssh_command(config, action + " " + session)
         try:
             result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=360)
+                                    stderr=subprocess.PIPE, timeout=30 if action.startswith("array_status:") else 360)
             data = json.loads(result.stdout)
             if (not isinstance(data, dict) or data.get("session") != session
                     or type(data.get("active")) is not bool or data.get("ok") is not True
-                    or (action != "status" and not action.startswith("backup_status:") and data["active"] != (action != "finish"))):
+                    or (action != "status" and not action.startswith(("backup_status:", "array_status:")) and data["active"] != (action != "finish"))):
                 raise ValueError("invalid agent acknowledgement")
             return data
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -964,6 +1069,12 @@ class RemoteCoordinator(Coordinator):
         if policy.get("requested_config", policy.get("config_path", self.snapraid_config)) != self.snapraid_config:
             policy = {"active": False}
         policy["requested_config"] = self.snapraid_config
+        snapraid_status = (self.state or {}).get("snapraid_status", {})
+        if self.state:
+            try:
+                snapraid_status = array_snapshot(self.state)
+            except (ValueError, TypeError, KeyError):
+                LOG.warning("Prior dashboard results unavailable; maintenance history retained privately")
         verification_history = dict((self.state or {}).get('verification_history', {}))
         backup_history = dict((self.state or {}).get('backup_history', {}))
         if self.backup_settings['enabled'] and self.state and not self.state.get('backup_only'):
@@ -987,7 +1098,8 @@ class RemoteCoordinator(Coordinator):
                       "diff_max_changed_percent": self.diff_percent,
                       "started_at": time.time(), "backup_history": backup_history,
                       "verification_history": dict(sorted(verification_history.items())[-36:]),
-                      "media_backup_config": self.backup_settings.copy()}
+                      "media_backup_config": self.backup_settings.copy(),
+                      "snapraid_status": snapraid_status}
         if now.weekday() == SCRUB_WEEKDAY:
             self.state["jobs"]["scrub"] = "pending"
         if self.backup_settings['enabled']:
@@ -1017,6 +1129,7 @@ class RemoteCoordinator(Coordinator):
         self.remote(job)
         if job == "sync" and self.state.get("array_checks_v1"):
             self.state["pre_sync"] = None
+            self.state.pop("array_scan_at", None)
             self.state["pre_sync_attempts"] = self.state.get("pre_sync_attempts", 0) + 1
             self.save()
             result = pre_sync_check(self.state["diff_max_changed_percent"], self.diff_timeout, self.snapraid_config)
@@ -1056,6 +1169,18 @@ class RemoteCoordinator(Coordinator):
                 except OSError:
                     LOG.warning("SMART report could not be recorded; original failed job remains held")
             raise
+
+    def publish_array(self) -> None:
+        """Best-effort read-only publication, independent of USB enablement."""
+        if not self.state:
+            return
+        try:
+            import base64
+            public = array_snapshot(self.state)
+            encoded = base64.urlsafe_b64encode(json.dumps(public, separators=(",", ":")).encode()).decode()
+            self.remote("array_status:" + encoded)
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+            LOG.warning("SnapRAID status publication unavailable; upgrade both host helpers")
 
     def publish_backup(self) -> None:
         """Push sanitized bounded status through the existing restricted channel."""
@@ -1194,6 +1319,8 @@ class RemoteCoordinator(Coordinator):
                 self.status_snapshot = None
                 self.notify_failure(exc)
             raise
+        finally:
+            self.publish_array()
 
 
 def ssh_command(config: dict, request: str) -> list[str]:
@@ -1214,6 +1341,14 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
         raise MaintenanceError('Oversized restricted maintenance request')
     words = shlex.split(request)
     progress = None
+    array = None
+    if len(words) == 2 and words[0].startswith("array_status:"):
+        import base64
+        try:
+            array = validate_array_status(json.loads(base64.b64decode(words[0].split(":", 1)[1], altchars=b"-_", validate=True)))
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            raise MaintenanceError("Invalid array status payload") from exc
+        words[0] = "array_status"
     if len(words) == 2 and words[0].startswith('backup_status:'):
         from media_backup_control import validate_public_status
         import base64
@@ -1222,7 +1357,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
         except (ValueError, TypeError, KeyError) as exc:
             raise MaintenanceError('Invalid backup status payload') from exc
         words[0] = 'backup_status'
-    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "hold", "failed", "finish", "status")
+    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "array_status", "hold", "failed", "finish", "status")
             or not re.fullmatch(r"[0-9a-f]{32}", words[1])):
         raise MaintenanceError("Invalid restricted maintenance request")
     action, session = words
@@ -1241,7 +1376,10 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             agent.prepare(datetime.now(ZONE), session=session)
         if not agent.state or agent.state.get("session") != session or agent.state.get("role") != "docker":
             raise MaintenanceError("Maintenance session mismatch; preserve both hosts' recovery state")
-        if action == 'backup_status':
+        if action == 'array_status':
+            agent.state['snapraid'] = array
+            agent.save()
+        elif action == 'backup_status':
             for name in CONTAINERS:
                 row = agent.inspect(name)
                 if row['Id'] != agent.state['containers'][name]['id']:

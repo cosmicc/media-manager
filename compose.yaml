@@ -3,7 +3,7 @@ services:
   media-manager:
     build:
       context: .
-    image: media-manager:3.2
+    image: media-manager:3.3
     # Match the host download owner's numeric IDs; remain non-root.
     user: "${GUARD_UID:-1000}:${GUARD_GID:-1000}"
     container_name: media-manager

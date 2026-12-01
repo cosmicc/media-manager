@@ -3,6 +3,27 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 3.3 - 11.30.2026
+
+### Added
+
+- Read-only SnapRAID results card above activity, with independently retained last
+  sync/scrub outcomes, recorded durations, scrub coverage and pre-sync scan counts.
+- Cached scheduled per-drive SMART health with green/yellow/red tints and explicit
+  unknown/incomplete readings; restricted publication works without USB backup.
+
+### Changed
+
+- Move Storage maintenance & media backup below Activity overview and Pending work.
+- Remove Deletion & retry details and Record recovery from the web interface.
+  Existing automatic retirement, audit evidence and archive API remain compatible.
+
+### Fixed
+
+- Preserve the last scrub result and array health across later sync-only sessions.
+- Label scan counts as historical observations and unavailable live percentages,
+  scan remaining and ETAs explicitly, rather than estimating unrecorded progress.
+
 ## 3.2 - 11.30.2026
 
 ### Added

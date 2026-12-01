@@ -75,6 +75,18 @@ read-only and uses fixed fields, numeric observations and filename basenames.
 Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all six new
 modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or disks.
 
+## SnapRAID dashboard (v3.3)
+
+Read [dashboard observations](docs/status-web.md#snapraid-dashboard-v33) before
+changing array result projection or publication. OMV retains `snapraid_status`
+independently of a new session's job plan. Only bounded fixed fields and logical
+drive names cross `array_status:` through the session-matched restricted agent;
+no paths, serials, raw output, new probes or job-control permissions. Publication
+is best effort, independent of USB enablement, and cannot change safety decisions.
+Use the approved [navy/cyan palette](docs/status-palette.svg), with semantic
+SMART tints and neutral Unknown for incomplete readings. The two recovery/detail
+cards are removed from the browser; backend archival compatibility remains.
+
 ## Project structure
 
 - maintenance.py, tests/test_maintenance.py, tests/test_maintenance_remote.py —
