@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 
 import maintenance
 import torrent_guard_array as checks
+import snapraid_guarded
+from test_bundled_snapraid import root_info
 
 
 class DriveProbeTests(unittest.TestCase):
@@ -29,6 +31,14 @@ class DriveProbeTests(unittest.TestCase):
         self.guarded.write_text(f'#!/bin/bash\nCONF={self.config}\n')
         self.guarded.chmod(0o700)
         self.commands = []
+        reader = snapraid_guarded.read_snapraid_config
+        original_fstat = os.fstat
+        for target, replacement in (
+                ('snapraid_guarded.read_snapraid_config', lambda path: reader(path, root=self.root)),
+                ('snapraid_guarded.os.fstat', lambda fd: root_info(original_fstat(fd)))):
+            context = patch(target, replacement)
+            context.start()
+            self.addCleanup(context.stop)
         self.mounts = {str(path): {'target': str(path), 'uuid': path.name + '-uuid',
                                 'fstype': 'ext4', 'options': 'rw,relatime',
                                 'maj:min': f'{os.major(path.stat().st_dev)}:{os.minor(path.stat().st_dev)}'}

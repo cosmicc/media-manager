@@ -122,6 +122,10 @@ class WorkflowFixture(unittest.TestCase):
         self.patches.enter_context(patch.object(Path, 'lstat', lambda path: root_info(original_lstat(path))))
         self.patches.enter_context(patch('snapraid_guarded.os.fstat', lambda fd: root_info(original_fstat(fd))))
         self.patches.enter_context(patch('snapraid_guarded.os.geteuid', return_value=0))
+        original_reader = guarded.read_snapraid_config
+        original_stat = os.stat
+        self.patches.enter_context(patch('snapraid_guarded.os.stat', side_effect=lambda *args, **kwargs: root_info(original_stat(*args, **kwargs))))
+        self.patches.enter_context(patch('snapraid_guarded.read_snapraid_config', side_effect=lambda path: original_reader(path, root=self.root)))
         self.patches.enter_context(patch('maintenance.os.sync'))
         self.patches.enter_context(patch.dict(os.environ, FIXTURE_SNAPRAID_ROOT=str(self.root)))
         self.data, self.parity = self.root / 'data', self.root / 'parity'
@@ -236,6 +240,27 @@ class WorkflowTests(WorkflowFixture):
                 child.kill()
                 child.wait()
 
+    def test_native_processes_receive_verified_config_target_instead_of_alias(self):
+        target = self.root / 'native.conf'
+        self.conf.rename(target)
+        self.conf.symlink_to('native.conf')
+        with guarded.Workflow(self.config) as workflow:
+            workflow.sync()
+        self.assertTrue(self.conf.is_symlink())
+        for call in self.calls():
+            self.assertEqual(call['args'][1], str(target))
+
+    def test_alias_retarget_during_workflow_blocks_parity_writes(self):
+        target = self.root / 'other.conf'
+        target.write_bytes(self.conf.read_bytes())
+        with guarded.Workflow(self.config) as workflow:
+            workflow.check_sync()
+            self.conf.unlink()
+            self.conf.symlink_to('other.conf')
+            with self.assertRaises(guarded.GuardedError):
+                workflow.sync()
+        self.assertEqual(self.operations(), ['status', 'diff'])
+
     def test_failed_sync_never_proceeds_to_scrub_or_claims_verified_status(self):
         with patch.dict(os.environ, FIXTURE_FAIL_SYNC='1'), guarded.Workflow(self.config) as workflow:
             with self.assertRaises(guarded.GuardedError):
@@ -317,6 +342,9 @@ class GuardedInstallTests(host.InstallerFixture):
         self.source.write_text('\n'.join(lines)+'\n')
         self.patchers = ExitStack()
         self.addCleanup(self.patchers.close)
+        original_stat, original_fstat = os.stat, os.fstat
+        self.patchers.enter_context(patch('snapraid_guarded.os.stat', side_effect=lambda *args, **kwargs: root_info(original_stat(*args, **kwargs))))
+        self.patchers.enter_context(patch('snapraid_guarded.os.fstat', side_effect=lambda fd: root_info(original_fstat(fd))))
         self.patchers.enter_context(patch('scripts.guarded_install.mount_record', side_effect=lambda path: dict(target=path, uuid=path.removeprefix(base), fstype='xfs', fsroot='/')))
         self.patchers.enter_context(patch.object(guarded.Workflow, 'preflight'))
 
@@ -384,6 +412,19 @@ class GuardedInstallTests(host.InstallerFixture):
         self.assertNotIn(guarded.WRAPPER_MARKER, self.shared.read_text())
         self.assertIn(guarded.WRAPPER_MARKER, self.shared.with_name('snapraid-guarded-sync').read_text())
         install_guarded_workflow(self.installer, {})
+        self.assertIn(guarded.WRAPPER_MARKER, self.shared.read_text())
+
+    def test_omv_native_config_symlink_upgrades_without_chmod_or_link_replacement(self):
+        self.install_legacy()
+        target = self.source.parent / 'snapraid' / 'omv-array.conf'
+        target.parent.mkdir(mode=0o755)
+        self.source.rename(target)
+        self.source.symlink_to('/etc/snapraid/omv-array.conf')
+        target.chmod(0o644)
+        original = (target.read_bytes(), target.stat().st_mode, target.stat().st_mtime_ns)
+        install_guarded_workflow(self.installer, {})
+        self.assertEqual(self.source.readlink(), Path('/etc/snapraid/omv-array.conf'))
+        self.assertEqual((target.read_bytes(), target.stat().st_mode, target.stat().st_mtime_ns), original)
         self.assertIn(guarded.WRAPPER_MARKER, self.shared.read_text())
 
     def test_no_production_identifiers_are_embedded_in_template(self):

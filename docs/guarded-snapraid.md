@@ -20,7 +20,14 @@ layout and installs the three wrappers before enabling the existing coordinator.
 
 Fresh installs register the data/parity paths, logical labels, filesystem UUIDs,
 mount targets, filesystem types, filesystem roots and content metadata selected by
-`/etc/snapraid.conf` or the existing `snapraid_config` setting. Filesystems must be
+`/etc/snapraid.conf` or the existing `snapraid_config` setting. OMV's root-owned
+configuration symlink is supported: every parent directory and the regular target
+must be root-owned and not group/other writable. Symlink mode 0777 is normal and
+is not a target permission. The installer reads it without chmod/chown or link
+replacement. Native commands receive the validated canonical target; retargeting
+the alias during the workflow blocks work. Dangling/looping or non-root-owned
+links and writable paths fail closed. Private registrations/helper files still
+reject links. Filesystems must be
 mounted read/write on separate block storage; root-filesystem fallback is refused.
 XFS, ext4 and Btrfs registrations are supported. Unsupported/ambiguous or missing
 mount identities fail closed. The registration is root-owned mode 0600 at

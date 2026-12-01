@@ -90,7 +90,7 @@ def protected_array_paths(expected_config: str = '') -> list[dict]:
     if '# media-manager bundled SnapRAID wrapper v1' in raw.decode('utf-8'):
         from snapraid_guarded import GuardedError, load_settings
         try:
-            config = Path(load_settings()['config']).resolve(strict=True)
+            config = Path(load_settings()['config'])
         except (GuardedError, OSError, ValueError, TypeError, KeyError) as error:
             raise ArrayCheckError('Guarded array registration is unavailable or invalid.') from error
     else:
@@ -98,16 +98,14 @@ def protected_array_paths(expected_config: str = '') -> list[dict]:
                                  raw.decode('utf-8'), re.MULTILINE)
         if len(assignments) != 1:
             raise ArrayCheckError('Guarded array configuration cannot be identified.')
-        config = Path(next(value for value in assignments[0] if value)).resolve(strict=True)
+        config = Path(next(value for value in assignments[0] if value))
+    from snapraid_guarded import GuardedError, read_snapraid_config
+    try:
+        config, raw = read_snapraid_config(config)
+    except (GuardedError, OSError, ValueError) as error:
+        raise ArrayCheckError('Array configuration ownership/type/path/permissions are unsafe.') from error
     if expected_config and Path(expected_config).resolve(strict=True) != config:
         raise ArrayCheckError('Configured array differs from the guarded array.')
-    info = config.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-        raise ArrayCheckError('Array configuration ownership/type/permissions are unsafe.')
-    with config.open('rb') as stream:
-        raw = stream.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise ArrayCheckError('Array configuration is oversized.')
     paths = []
     for line in raw.decode('utf-8').splitlines():
         fields = shlex.split(line, comments=True)

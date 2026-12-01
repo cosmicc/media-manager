@@ -755,3 +755,15 @@ Fixtures verify process ordering, mount/metadata refusal and inherited lock FDs,
 not real array operations. Master setup must never sync/scrub or initialize media.
 Uninstall removes exact bundled wrappers/engine, preserving private registration,
 archived originals and all native array configuration/content/parity.
+
+### Trusted OMV native configuration aliases
+
+`read_snapraid_config` in `snapraid_guarded.py` is the only config reader that
+follows symlinks. Use it in guarded setup/preflight and array discovery. Anchor
+traversal to directory descriptors; require root-owned links, root-owned parents
+without group/other writes, and a regular protected target. Bound traversal,
+symlink count and file size. Ignore link mode bits; preserve native files/links.
+Do not relax `Installer.info` or `private_file` for registrations/executables.
+Use the canonical target for native commands and refuse target changes within a
+workflow. `root` is an installer fixture root, never a CLI/environment override.
+Run `tests/test_snapraid_config_links.py`, bundled workflow, watcher and full tests.
