@@ -87,11 +87,18 @@ def protected_array_paths(expected_config: str = '') -> list[dict]:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise ArrayCheckError('Guarded configuration is oversized.')
-    assignments = re.findall(r'^CONF=(?:"(/[A-Za-z0-9_./:+-]+)"|(/[A-Za-z0-9_./:+-]+))$',
-                             raw.decode('utf-8'), re.MULTILINE)
-    if len(assignments) != 1:
-        raise ArrayCheckError('Guarded array configuration cannot be identified.')
-    config = Path(next(value for value in assignments[0] if value)).resolve(strict=True)
+    if '# media-manager bundled SnapRAID wrapper v1' in raw.decode('utf-8'):
+        from snapraid_guarded import GuardedError, load_settings
+        try:
+            config = Path(load_settings()['config']).resolve(strict=True)
+        except (GuardedError, OSError, ValueError, TypeError, KeyError) as error:
+            raise ArrayCheckError('Guarded array registration is unavailable or invalid.') from error
+    else:
+        assignments = re.findall(r'^CONF=(?:"(/[A-Za-z0-9_./:+-]+)"|(/[A-Za-z0-9_./:+-]+))$',
+                                 raw.decode('utf-8'), re.MULTILINE)
+        if len(assignments) != 1:
+            raise ArrayCheckError('Guarded array configuration cannot be identified.')
+        config = Path(next(value for value in assignments[0] if value)).resolve(strict=True)
     if expected_config and Path(expected_config).resolve(strict=True) != config:
         raise ArrayCheckError('Configured array differs from the guarded array.')
     info = config.stat()
@@ -275,13 +282,21 @@ def diff_summary(counts: dict | None) -> str:
 
 
 def pre_sync_check(max_percent: int = 5, timeout: int = 900, expected_config: str = '') -> dict:
-    """Use the guarded script's read-only gate; only an explicit pass authorizes sync."""
-    counts = None
-    reason = 'Guarded preflight/diff failed; inspect OMV guarded logs.'
+    """Use the legacy read-only gate; only an explicit pass authorizes sync."""
     try:
         trusted_guarded(GUARDED)
         result = read_command([str(GUARDED), 'check-sync'], timeout,
                               env={**os.environ, 'MEDIA_MANAGER_DIFF_MAX_PERCENT': str(max_percent)})
+    except (ArrayCheckError, OSError):
+        return {'passed': False, 'counts': None, 'reason': 'Guarded preflight/diff unavailable.'}
+    return evaluate_pre_sync(result, max_percent, expected_config)
+
+
+def evaluate_pre_sync(result: CommandResult, max_percent: int = 5, expected_config: str = '') -> dict:
+    """Validate current gate evidence independently of the command transport."""
+    counts = None
+    reason = 'Guarded preflight/diff failed; inspect OMV guarded logs.'
+    try:
         reports = [line[len('TG_DIFF_V1 '):] for line in result.output.splitlines() if line.startswith('TG_DIFF_V1 ')]
         if len(reports) == 1:
             data = json.loads(reports[0])

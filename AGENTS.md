@@ -121,8 +121,8 @@ cards are removed from the browser; backend archival compatibility remains.
   fresh complete healthy status after sync to add an extra scrub, freeze that
   decision before execution, and persist post-scrub observation intent with
   job success. Unknown coverage retains mode and the weekly plan, never grants
-  an extra scrub or certifies completion. Preserve existing guarded script values/checks; only the recognized additive
-  adapter described in docs/array-safety.md may extend their gate.
+  an extra scrub or certifies completion. Preserve registered guarded values/checks. Read docs/guarded-snapraid.md for the
+  bundled engine, exact legacy migration and continuously locked gate reuse.
   Preserve recorded plans, thresholds and pending observations across restarts,
   day overruns and upgrades; old active sessions keep their original plans.
   Never restore between planned jobs or on failure.
@@ -540,7 +540,7 @@ Treat docker compose config output as possibly containing secrets; sanitize befo
 - Run: python3 -m unittest discover -s tests -v
 - Run: python3 -m py_compile guard.py deletion.py records.py orphans.py maintenance.py status_report.py status_web.py scripts/release_notes.py scripts/watch_logs.py
 - Run: python3 -m py_compile scripts/maintenance_install.py scripts/install_maintenance_omv.py scripts/install_maintenance_docker.py
-- Run: python3 -m py_compile torrent_guard_array.py scripts/guarded_adapter.py
+- Run: python3 -m py_compile torrent_guard_array.py snapraid_guarded.py scripts/guarded_adapter.py scripts/guarded_install.py
 - Run: python3 -m py_compile scripts/maintenance_uninstall.py scripts/uninstall_maintenance_omv.py scripts/uninstall_maintenance_docker.py
 - Run: python3 -m py_compile install.py scripts/host_setup.py scripts/app_install.py scripts/enroll_maintenance_key.py scripts/install_prompts.py
 - Run: python3 scripts/release_notes.py (validates version consistency and changelog structure without publishing).
@@ -678,9 +678,9 @@ states. Disabled page buttons must not use a waiting cursor; refresh may.
 
 ### Backup/array writer exclusion
 
-The recognized guarded adapter additionally installs an exact shared-lock block
-for sync/scrub in the retained private array-history directory. The OMV USB worker inherits
-`media-array.lock` along with the coordinator and standalone locks until exit.
+The bundled guarded engine and recognized legacy adapter share `media-array.lock`
+in the retained private array-history directory. The OMV USB worker inherits this
+lock along with the coordinator and standalone locks until exit.
 Read-only gates/watchers remain independent. Preserve and test the original limits,
 exact adapter recognition, busy-lock refusal and inode/process ownership. Never
 let status-publication failure prevent otherwise safe restoration; its observations
@@ -727,3 +727,31 @@ independent health checks, never power-state timestamps or a new probe. A newer
 failed/unavailable reading cannot fall back to an older Good. Keep Unknown neutral,
 show observation time, and reuse array tints. Hide unavailable percentage and ETA
 fields; retain measured zero. Validate browser interactions and host migration tests.
+
+### Bundled guarded SnapRAID workflow
+
+Read [registered guarded workflow](docs/guarded-snapraid.md) before changing
+`snapraid_guarded.py`, `scripts/guarded_install.py` or the three executable
+`scripts/snapraid-guarded*` wrappers. These are installed by master OMV setup;
+there is no external script prerequisite. Native SnapRAID, initialized parity/
+content and the system configuration remain prerequisites. Configuration lives
+in root-owned mode-0600 `/etc/media-manager-snapraid.json`; retain UUIDs and all
+legacy policy. `scripts/templates/legacy-snapraid-guarded.sh` contains synthetic
+identities for exact normalized migration recognition only; never execute/install
+it or replace unknown operator code. Archive all originals privately first.
+
+The coordinator's sync gate and sync share one in-process `Workflow` and stable
+native/array locks. Keep locks through catch-up planning and scrub; children inherit
+them. Retain a fresh pre-scrub diff and immediate mount/threshold checks. Release
+only after synchronous work ends, before USB/SMART/restore phases. Kernel-blocked
+children retain locks. No persisted or independently collected gate authorizes a
+new sync. Reuse verified post-sync/post-scrub status only within that invocation
+for coverage/alerts; clear on failure/restart. Standalone scrub/retry collects its
+own pre-status. Legacy workflows retain the original separate check-sync path.
+
+Run `tests/test_bundled_snapraid.py`, adapter, array, maintenance, catch-up,
+notification, watcher, backup and installer tests plus the full root checks.
+Fixtures verify process ordering, mount/metadata refusal and inherited lock FDs,
+not real array operations. Master setup must never sync/scrub or initialize media.
+Uninstall removes exact bundled wrappers/engine, preserving private registration,
+archived originals and all native array configuration/content/parity.

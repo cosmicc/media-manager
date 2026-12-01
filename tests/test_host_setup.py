@@ -397,6 +397,9 @@ class BootstrapTests(fixtures.InstallerFixture):
 
     def setUp(self):
         super().setUp()
+        context = patch('scripts.host_setup.install_guarded_workflow')
+        context.start()
+        self.addCleanup(context.stop)
         context = patch('scripts.host_setup.install_power_dependencies')
         context.start()
         self.addCleanup(context.stop)

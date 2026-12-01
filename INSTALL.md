@@ -6,8 +6,9 @@ same installer commands; existing settings, keys and journals are preserved.
 
 Before starting: both hosts need Git, Python 3.10+ and root/sudo access.
 The media host needs Docker Compose, an existing SSH server, and the existing
-`sonarr` and `radarr` containers. OMV also needs Bash, util-linux (`findmnt`) and smartmontools (`smartctl`), working NFS mounts and executable
-`/usr/local/sbin/snapraid-guarded-sync` and `snapraid-guarded-scrub` scripts.
+`sonarr` and `radarr` containers. OMV also needs Bash, util-linux (`findmnt`) and smartmontools (`smartctl`), working NFS mounts, `/usr/bin/snapraid` and an initialized SnapRAID array with
+its existing configuration, parity and content metadata. The installer provides
+all three guarded scripts; no external script download or manual creation is needed.
 [Extra prerequisites and nonstandard setups](INSTALL_SUPPLEMENT.md#unified-installer-reference).
 
 ## Host selection
@@ -61,7 +62,10 @@ returns to weekly at 5% or less. Apps stay stopped through planned jobs and
 resume after success. Existing guarded scrub limits remain in effect.
 qBittorrent keeps running. Pre-sync checks retain your script's limits and add a
 5% removal/update guard. End-of-job SMART checks hold restoration on critical or
-incomplete health; the installer retains an exact private script backup.
+incomplete health. The installer migrates the recognized legacy scripts into
+private array registration and archives their exact originals; unknown customized
+scripts require review. It never reformats, initializes parity or starts a sync.
+See [guarded workflow registration and upgrade](docs/guarded-snapraid.md).
 The installer also enables independent drive accessibility monitoring every
 60 seconds using the existing Pushover keys; pausing the coordinated job leaves
 this monitoring active. See [drive monitoring](docs/array-monitoring.md) and

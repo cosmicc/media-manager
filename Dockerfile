@@ -14,6 +14,7 @@ COPY --chown=1000:1000 records.py /app/records.py
 COPY --chown=1000:1000 media_backup*.py /app/
 COPY --chown=1000:1000 maintenance.py /app/maintenance.py
 COPY --chown=1000:1000 torrent_guard_array.py /app/torrent_guard_array.py
+COPY --chown=1000:1000 snapraid_guarded.py /app/snapraid_guarded.py
 COPY --chown=1000:1000 status_report.py /app/status_report.py
 COPY --chown=1000:1000 status_web.py /app/status_web.py
 COPY --chown=1000:1000 web /app/web

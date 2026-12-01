@@ -15,7 +15,11 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Shell launcher syntax
-        run: sh -n install.sh
+        run: |
+          sh -n install.sh
+          sh -n scripts/snapraid-guarded
+          sh -n scripts/snapraid-guarded-sync
+          sh -n scripts/snapraid-guarded-scrub
       - name: Syntax check
         run: python -m py_compile guard.py deletion.py records.py orphans.py maintenance.py torrent_guard_array.py status_report.py status_web.py scripts/release_notes.py scripts/watch_logs.py scripts/maintenance_install.py scripts/install_maintenance_omv.py scripts/install_maintenance_docker.py
       - name: Backup syntax checks
@@ -24,6 +28,6 @@ jobs:
         # Host utilities are not installed into the non-root Guard runtime.
         run: |
           python -m py_compile scripts/maintenance_uninstall.py scripts/uninstall_maintenance_omv.py scripts/uninstall_maintenance_docker.py
-          python -m py_compile scripts/guarded_adapter.py
+          python -m py_compile snapraid_guarded.py scripts/guarded_adapter.py scripts/guarded_install.py
           python -m py_compile install.py scripts/host_setup.py scripts/app_install.py scripts/enroll_maintenance_key.py scripts/install_prompts.py
           python scripts/release_notes.py > /dev/null

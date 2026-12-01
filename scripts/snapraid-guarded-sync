@@ -1,0 +1,3 @@
+#!/bin/sh
+# media-manager bundled SnapRAID wrapper v1
+exec /usr/local/sbin/snapraid-guarded sync "$@"
