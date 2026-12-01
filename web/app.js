@@ -43,7 +43,10 @@ let lastFetch = 0;
 let connectionError = false;
 let activityPage = 0;
 let issuesPage = 0;
-const ACTIVITY_PAGE_SIZE = 10;
+const ACTIVITY_PAGE_SIZE = 5;
+const ISSUE_PAGE_SIZE = 10;
+const ACTIVITY_WINDOW_SECONDS = 30 * 86400;
+const expandedIssues = new Set();
 const ACTIVITY_LIMIT = 100;
 function stamp(at) {
   const time = node("time", timeFormat.format(new Date(at * 1000)));
@@ -112,6 +115,7 @@ function renderSnapraid(maintenance, now) {
       observed.append(document.createTextNode("Observed "), stamp(at)); item.append(observed);
     }
     metrics.append(item);
+    return item;
   }
   for (const job of ["sync", "scrub"]) {
     const result = data.jobs?.[job];
@@ -119,7 +123,13 @@ function renderSnapraid(maintenance, now) {
   }
   metric("Array still unscrubbed", Number.isFinite(data.coverage?.unscrubbed_percent) ? `${data.coverage.unscrubbed_percent}%` : "Unavailable", data.coverage?.at);
   const counts = data.scan?.counts;
-  metric("Last pre-sync scan", counts ? Object.entries(counts).map(([key, value]) => `${key}: ${value}`).join(" · ") : "Unavailable", data.scan?.at);
+  const scanRows = counts ? Object.entries(counts).filter(([key, value]) => key !== "equal" && Number.isFinite(value) && value > 0) : [];
+  const scan = metric("Last pre-sync scan", counts ? "No changes recorded" : "Unavailable", data.scan?.at);
+  if (scanRows.length) {
+    const values = scan.querySelector("dd"); values.replaceChildren();
+    for (const [key, value] of scanRows)
+      values.append(node("div", `${key[0].toUpperCase() + key.slice(1)}: ${value}`));
+  }
   metric("Scan remaining", "Unavailable · no live scan counter");
   metric("Live job progress / time remaining", running ? `${running[0]} ${stale ? "last observed running" : "running"} · percentage and ETA unavailable` : "No active job reported");
   const smart = data.smart;
@@ -298,12 +308,18 @@ function renderRemovalRules(reference) {
     ...(reference?.notes || []).map((note) => node("li", note)),
   );
   if (!reference)
-    $("removal-rule-notes").append(node("li", "Removal rules will appear after the next successful status response."));
+    $("removal-rule-notes").append(node("li", "Download Removal Rules will appear after the next successful status response."));
+}
+
+function recentDownloads(history, now = Date.now() / 1000) {
+  // Refilter cached observations so an old page cannot retain expired rows.
+  return (history?.activity || []).filter(item => Number.isFinite(item.at) &&
+    item.at >= now - ACTIVITY_WINDOW_SECONDS && item.at <= now).slice(0, ACTIVITY_LIMIT);
 }
 
 function renderRecentDownloads(history) {
   // Navigation only slices the bounded cached history. It never polls services.
-  const items = (history?.activity || []).slice(0, ACTIVITY_LIMIT);
+  const items = recentDownloads(history);
   const pageCount = Math.max(1, Math.ceil(items.length / ACTIVITY_PAGE_SIZE));
   activityPage = Math.max(0, Math.min(activityPage, pageCount - 1));
   $("activity").replaceChildren();
@@ -322,7 +338,7 @@ function renderRecentDownloads(history) {
   }
   if (!$("activity").children.length) {
     const row = node("tr");
-    const cell = node("td", history?.available ? "No download decisions recorded yet." : "Recent download history is unavailable.", "empty");
+    const cell = node("td", history?.available ? "No download decisions recorded in the last 30 days." : "Recent download history is unavailable.", "empty");
     cell.colSpan = 3;
     row.append(cell);
     $("activity").append(row);
@@ -343,14 +359,24 @@ function recentIssues(history) {
 
 function renderIssues(history) {
   const items = recentIssues(history);
-  const pages = Math.max(1, Math.ceil(items.length / ACTIVITY_PAGE_SIZE));
+  const pages = Math.max(1, Math.ceil(items.length / ISSUE_PAGE_SIZE));
   issuesPage = Math.max(0, Math.min(issuesPage, pages - 1));
+  const retainedKeys = new Set(items.map(issue => JSON.stringify([issue.level, issue.message])));
+  for (const key of expandedIssues) if (!retainedKeys.has(key)) expandedIssues.delete(key);
   $("issues").replaceChildren();
-  for (const issue of items.slice(issuesPage * ACTIVITY_PAGE_SIZE, (issuesPage + 1) * ACTIVITY_PAGE_SIZE)) {
-    const event = node("article", undefined, "event");
+  for (const issue of items.slice(issuesPage * ISSUE_PAGE_SIZE, (issuesPage + 1) * ISSUE_PAGE_SIZE)) {
+    const key = JSON.stringify([issue.level, issue.message]);
+    const event = node("details", undefined, "event issue-card");
+    event.open = expandedIssues.has(key);
+    event.addEventListener("toggle", () => {
+      if (!event.isConnected) return;
+      if (event.open) expandedIssues.add(key); else expandedIssues.delete(key);
+    });
+    const summary = node("summary", undefined, "issue-summary");
     const head = node("div", undefined, "event-head");
     head.append(stateText(issue.level, issue.level === "WARNING" ? "warn" : "bad"), stamp(issue.at));
-    event.append(head, node("h3", issue.title || "Operation needs attention", "issue-title"));
+    summary.append(head, node("h3", issue.title || "Operation needs attention", "issue-title"));
+    event.append(summary);
     const fields = node("dl", undefined, "issue-fields");
     for (const [label, value, color] of [
       ["Type", issue.category, "issue-category"], ["Download", issue.download, "issue-filename"],
@@ -367,12 +393,66 @@ function renderIssues(history) {
   if (!items.length) empty($("issues"), history?.available ? "No warnings or errors recorded in the last 24 hours." : "Warning and error history is not available yet.");
   $("issues-first").disabled = $("issues-backward").disabled = issuesPage === 0;
   $("issues-forward").disabled = $("issues-last").disabled = issuesPage === pages - 1;
-  const first = items.length ? issuesPage * ACTIVITY_PAGE_SIZE + 1 : 0;
-  const last = Math.min((issuesPage + 1) * ACTIVITY_PAGE_SIZE, items.length);
+  const first = items.length ? issuesPage * ISSUE_PAGE_SIZE + 1 : 0;
+  const last = Math.min((issuesPage + 1) * ISSUE_PAGE_SIZE, items.length);
   const events = items.reduce((total, item) => total + (item.occurrences || 1), 0);
   $("issues-page").textContent = history?.available
     ? `Page ${issuesPage + 1} of ${pages} · ${first}–${last} of ${items.length} groups · ${events} events${pages === 1 ? " · All groups fit on this page" : ""}`
     : "Warning history unavailable";
+}
+
+function groupDrives(drives) {
+  // A filesystem identity comes from the exact opened probe descriptor. Equal
+  // capacities or similar paths alone never establish a shared logical medium.
+  const groups = new Map();
+  drives.forEach((drive, index) => {
+    const known = typeof drive.filesystem_id === "string" && /^\d{1,30}$/.test(drive.filesystem_id);
+    const key = known ? `filesystem:${drive.filesystem_id}` : `unknown:${index}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(drive);
+  });
+  return [...groups.values()];
+}
+
+function renderDrives(drives) {
+  $("drives").replaceChildren();
+  for (const members of groupDrives(drives)) {
+    const ok = members.every(drive => drive.ok === true);
+    const roles = [...new Set(members.map(drive => drive.name === "State" ? "State" : "Downloads"))];
+    const title = members.length > 1 ? roles.join(" & ") : members[0].name;
+    const section = node("article", undefined, "drive");
+    const head = node("div", undefined, "drive-head");
+    head.append(node("span", title), node("strong", ok ? "Checks verified" : "Check failed", ok ? "good" : "bad"));
+    section.append(head);
+    if (members.length > 1) {
+      const failed = members.filter(drive => !drive.ok).length;
+      section.append(node("p", `${members.length} folder checks on the same logical medium${failed ? ` · ${failed} failed` : ""}`, "note"));
+      const details = node("details");
+      details.append(node("summary", "Folder access checks"));
+      for (const drive of members) {
+        const row = node("p", undefined, "note");
+        row.append(node("strong", drive.name + (drive.ok ? " · Passed" : " · Failed"), drive.ok ? "good" : "bad"),
+          node("span", `${drive.path} · ${drive.detail}`, "drive-detail"));
+        details.append(row);
+      }
+      section.append(details);
+    } else {
+      section.append(node("p", `${members[0].path} · ${members[0].detail}`, "note"));
+    }
+    // Count capacity once, even when several scoped aliases reach this medium.
+    // Quotas or intervening writes can differ: use the smallest observed values.
+    const capacities = members.filter(drive => Number.isFinite(drive.total_bytes) && drive.total_bytes > 0 && Number.isFinite(drive.free_bytes));
+    if (capacities.length) {
+      const total = Math.min(...capacities.map(drive => drive.total_bytes));
+      const free = Math.max(0, Math.min(total, ...capacities.map(drive => drive.free_bytes)));
+      const label = node("div", undefined, "capacity-label");
+      label.append(node("span", "Available space (observed)"), node("span", `${size(free)} free / ${size(total)}`));
+      const meter = node("meter"); meter.min = 0; meter.max = total; meter.value = free;
+      meter.setAttribute("aria-label", title + " available space"); section.append(label, meter);
+    }
+    $("drives").append(section);
+  }
+  if (!drives.length) empty($("drives"), "Drive checks are being collected.");
 }
 
 function render(data) {
@@ -512,42 +592,7 @@ function render(data) {
         .join(" · ") || "none")
     : "";
   renderIssues(data.history);
-  $("drives").replaceChildren();
-  for (const drive of drives) {
-    const section = node("div", undefined, "drive");
-    const head = node("div", undefined, "drive-head");
-    head.append(
-      node("span", drive.name),
-      node(
-        "strong",
-        drive.ok
-          ? drive.write_tested
-            ? "Write verified"
-            : "Read-only check"
-          : "Check failed",
-        drive.ok ? (drive.write_tested ? "good" : "info") : "bad",
-      ),
-    );
-    section.append(head, node("p", `${drive.path} · ${drive.detail}`, "note"));
-    if (drive.ok && drive.total_bytes > 0) {
-      const label = node("div", undefined, "capacity-label");
-      label.append(
-        node("span", "Available space"),
-        node(
-          "span",
-          `${size(drive.free_bytes)} free / ${size(drive.total_bytes)}`,
-        ),
-      );
-      const meter = node("meter");
-      meter.min = 0;
-      meter.max = drive.total_bytes;
-      meter.value = drive.free_bytes;
-      meter.setAttribute("aria-label", `${drive.name} available space`);
-      section.append(label, meter);
-    }
-    $("drives").append(section);
-  }
-  if (!drives.length) empty($("drives"), "Drive checks are being collected.");
+  renderDrives(drives);
   const settings = data.settings;
   $("settings").textContent = settings
     ? `Poll interval ${settings.poll_seconds}s · Import grace ${settings.import_grace_minutes}m · Video validation ${settings.verify_video_content ? "enabled" : "disabled"} · Completed cleanup ${settings.cleanup_leftovers ? "enabled" : "disabled"} · Orphan cleanup ${settings.orphan_cleanup ? "enabled (15m absence)" : "disabled"} · UID:GID ${settings.uid}:${settings.gid}`
@@ -599,7 +644,7 @@ for (const [id, destination] of [
   ["activity-first", () => 0],
   ["activity-backward", () => activityPage - 1],
   ["activity-forward", () => activityPage + 1],
-  ["activity-last", () => Math.max(0, Math.ceil(Math.min(current?.history?.activity?.length || 0, ACTIVITY_LIMIT) / ACTIVITY_PAGE_SIZE) - 1)],
+  ["activity-last", () => Math.max(0, Math.ceil(recentDownloads(current?.history).length / ACTIVITY_PAGE_SIZE) - 1)],
 ]) {
   $(id).addEventListener("click", () => {
     activityPage = destination();
@@ -610,7 +655,7 @@ $("refresh").addEventListener("click", refresh);
 for (const [id, destination] of [
   ["issues-first", () => 0], ["issues-backward", () => issuesPage - 1],
   ["issues-forward", () => issuesPage + 1],
-  ["issues-last", () => Math.max(0, Math.ceil(recentIssues(current?.history).length / ACTIVITY_PAGE_SIZE) - 1)],
+  ["issues-last", () => Math.max(0, Math.ceil(recentIssues(current?.history).length / ISSUE_PAGE_SIZE) - 1)],
 ]) {
   $(id).addEventListener("click", () => { issuesPage = destination(); renderIssues(current?.history); });
 }
