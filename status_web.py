@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -139,6 +140,35 @@ class MediaArraySpaceCache:
         self.last_minute = None
         self.snapshot = None
         self.failed = False
+        self.cache_path = state_db.parent / 'media-array-space.json' if state_db else None
+        self.source = os.getenv('GUARD_DOWNLOAD_ROOT', '/downloads')
+        if self.cache_path is not None:
+            try:
+                descriptor = os.open(self.cache_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(descriptor, 'rb') as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise ValueError('Invalid space cache type')
+                    raw = stream.read(4097)
+                if len(raw) > 4096:
+                    raise ValueError('Oversized space cache')
+                saved = json.loads(raw)
+                if saved.get('source') == self.source:
+                    self.snapshot = self.validate_observation(saved['observation'])
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass  # Missing/invalid display cache never certifies a measurement.
+
+    @staticmethod
+    def validate_observation(data: dict) -> dict:
+        """Accept only the fixed numeric filesystem observation, including zero."""
+        if (not isinstance(data, dict) or set(data) != {'ok', 'free_bytes', 'total_bytes', 'observed_at'}
+                or data['ok'] is not True
+                or any(type(data[key]) is not int or not 0 <= data[key] <= 10**18
+                       for key in ('free_bytes', 'total_bytes'))
+                or data['free_bytes'] > data['total_bytes']
+                or type(data['observed_at']) not in (int, float)
+                or not math.isfinite(data['observed_at']) or not 0 < data['observed_at'] <= 10**12):
+            raise ValueError('Invalid space observation')
+        return dict(data)
 
     def collect_once(self) -> None:
         """Skip idle/duplicate attempts and bound a read-only filesystem child."""
@@ -155,15 +185,13 @@ class MediaArraySpaceCache:
                                         capture_output=True, text=True, timeout=10, check=True)
                 if len(result.stdout) > 2048:
                     raise ValueError('Oversized space observation')
-                data = json.loads(result.stdout)
-                if (not isinstance(data, dict) or set(data) != {'ok', 'free_bytes', 'total_bytes', 'observed_at'}
-                        or data['ok'] is not True
-                        or any(type(data[key]) is not int or not 0 <= data[key] <= 10**18
-                               for key in ('free_bytes', 'total_bytes'))
-                        or data['free_bytes'] > data['total_bytes']
-                        or type(data['observed_at']) not in (int, float)
-                        or not math.isfinite(data['observed_at']) or not 0 < data['observed_at'] <= 10**12):
-                    raise ValueError('Invalid space observation')
+                data = self.validate_observation(json.loads(result.stdout))
+                if self.cache_path is not None:
+                    from maintenance import atomic_json
+                    try:
+                        atomic_json(self.cache_path, {'source': self.source, 'observation': data}, 0o600)
+                    except OSError:
+                        pass  # Preserve the valid in-memory reading if state storage fails.
                 with self.lock:
                     self.snapshot, self.failed = data, False
             except (OSError, ValueError, TypeError, subprocess.SubprocessError):

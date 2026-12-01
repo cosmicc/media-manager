@@ -240,9 +240,10 @@ class Uninstaller:
                     raise InstallError('USB status cron differs; preserve for review')
                 self.add_file(usb_cron)
             usb_directory = self.paths.path(str(USB_STATUS_DIRECTORY))
-            self.directory(usb_directory, {'lock', 'last-attempt.json'})
+            self.directory(usb_directory, {'lock', 'last-attempt.json', 'last-known.json'})
             self.add_file(usb_directory / 'lock')
             self.add_file(usb_directory / 'last-attempt.json')
+            self.add_file(usb_directory / 'last-known.json')
             from media_backup_control import HEALTH_CRON, HEALTH_SCHEDULE
             health_cron = self.paths.path(HEALTH_CRON)
             if self.details(health_cron) is not None:

@@ -37,6 +37,8 @@ function fullTimestamp(date) {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${zone}${parts.timeZoneName.replace("GMT", "").replace(":", "")}`;
 }
 let current = null;
+const lastUsbDisplay = {power_state: null, mounted: null};
+let lastArraySpaceDisplay = null;
 // Each tab renews its own lease; hiding/closing it cannot stop another viewer.
 const usbViewerId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
 let usbViewerLastRenewed = 0;
@@ -88,11 +90,14 @@ function size(bytes) {
     : `${(bytes / 2 ** 30).toFixed(1)} GiB`;
 }
 
-function renderArrayFreeSpace(data) {
+function renderArrayFreeSpace(data, now = data.served_at || Date.now()/1000) {
   // The operator's media array shares the downloads filesystem. Select its
   // original cached observation, never sum cleanup aliases or include state/USB.
-  const drive = data.media_array_space ?? data.drives?.find(item => item.name === "Downloads mapping / free space");
+  let drive = data.media_array_space ?? data.drives?.find(item => item.name === "Downloads mapping / free space");
   const label = $("array-free-space");
+  let retained = false;
+  if (drive?.ok === true && Number.isFinite(drive.free_bytes) && drive.free_bytes >= 0) lastArraySpaceDisplay = {...drive};
+  else if (lastArraySpaceDisplay) { drive = lastArraySpaceDisplay; retained = true; }
   if (drive?.ok !== true || !Number.isFinite(drive.free_bytes) || drive.free_bytes < 0) {
     label.textContent = "Media Array: Unavailable";
     label.className = "";
@@ -102,10 +107,11 @@ function renderArrayFreeSpace(data) {
   const bytes = drive.free_bytes;
   const [unit, scale] = [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3], ["B", 1]]
     .find(([, minimum]) => bytes >= minimum) || ["B", 1];
-  const stale = data.media_array_space ? data.media_array_space.stale === true
-    : data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180;
-  label.textContent = `Media Array: ${unit === "B" ? bytes : (bytes / scale).toFixed(1)} ${unit} Free${stale ? " · stale" : ""}`;
-  label.className = stale ? "warn" : "";
+  const stale = retained || (data.media_array_space ? drive.stale === true
+    || !Number.isFinite(drive.observed_at) || now - drive.observed_at > 150 || drive.observed_at > now + 30
+    : data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180);
+  label.textContent = `Media Array: ${unit === "B" ? bytes : (bytes / scale).toFixed(1)} ${unit} Free`;
+  label.className = stale ? "live-reading-old" : "";
   label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (decimal units). Checked every minute while a dashboard tab is visible.`;
   if (Number.isFinite(drive.observed_at)) label.title += ` Observed: ${fullTimestamp(new Date(drive.observed_at * 1000))}.`;
 }
@@ -214,27 +220,56 @@ function usbSmartObservation(backup) {
 function renderUsbTiles(backup, now) {
   const drives = $("usb-smart-drives"), smart = usbSmartObservation(backup);
   const power = backup?.power_management || {};
-  const fresh = Number.isFinite(power.observed_at) && now - power.observed_at <= 150 && power.observed_at <= now + 30;
-  const mode = power.connected === false ? "Disconnected" : ["active", "idle"].includes(power.power_state) ? "Active" : power.power_state === "standby" ? "Standby" : "Unknown";
-  const mount = power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted";
-  function tile(label, value, status) {
-    const item = node("article", undefined, "snapraid-drive " + status);
+  function reading(field, timeField) {
+    const valid = value => field === "mounted" ? typeof value === "boolean" : ["active", "idle", "standby"].includes(value);
+    const known = power.last_known || {};
+    let candidate = valid(known[field]) ? {value: known[field], at: known[timeField] || 0} : null;
+    const confirmed = valid(power[field]) && (power.connected === true || (field === "mounted" && power[field] === false));
+    if (valid(power[field])) {
+      const at = confirmed && Number.isFinite(power.observed_at) ? power.observed_at : 0;
+      if (!candidate || at > candidate.at) candidate = {value: power[field], at};
+    }
+    if (candidate && (!lastUsbDisplay[field] || candidate.at >= lastUsbDisplay[field].at)) lastUsbDisplay[field] = candidate;
+    const cached = lastUsbDisplay[field];
+    return {value: cached?.value, at: cached?.at,
+      stale: !cached || !confirmed || power[field] !== cached.value || !cached.at || now - cached.at > 150 || cached.at > now + 30};
+  }
+  const powerReading = reading("power_state", "power_observed_at");
+  const mountReading = reading("mounted", "mount_observed_at");
+  const mode = ["active", "idle"].includes(powerReading.value) ? "Active" : powerReading.value === "standby" ? "Standby" : "Waiting";
+  const mount = typeof mountReading.value === "boolean" ? mountReading.value ? "Mounted" : "Unmounted" : "Waiting";
+  function tile(label, value, status, stale = false, at = null) {
+    const item = node("article", undefined, "snapraid-drive " + status + (stale ? " has-stale-reading" : ""));
     const title = node("strong", label); title.title = label;
     const state = node("span", value); state.title = value;
     item.append(title, state);
+    if (stale) {
+      const indicator = node("span", "!", "live-stale-indicator");
+      indicator.setAttribute("role", "img");
+      indicator.tabIndex = 0;
+      indicator.setAttribute("aria-label", at > 0 ? "Cached reading from " + fullTimestamp(new Date(at * 1000)) + "; current state not confirmed" : "Waiting for the first successful live reading");
+      indicator.title = at > 0 ? "Last successful reading: " + fullTimestamp(new Date(at * 1000)) : "Waiting for the first successful live reading";
+      item.append(indicator);
+    }
     return item;
   }
   drives.replaceChildren(
     tile("USB SMART", smart.status[0].toUpperCase() + smart.status.slice(1), smart.status),
-    tile("USB power", mode, !fresh ? "unknown" : mode === "Active" ? "good" : mode === "Standby" ? "info" : "warning"),
-    tile("USB mount", mount, !fresh ? "unknown" : mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "warning"));
+    tile("USB power", mode, mode === "Active" ? "good" : mode === "Standby" ? "info" : "unknown", powerReading.stale, powerReading.at),
+    tile("USB mount", mount, mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "unknown", mountReading.stale, mountReading.at));
+  const fresh = !powerReading.stale && !mountReading.stale;
   const summary = $("usb-power-summary");
   summary.replaceChildren(document.createTextNode("OMV checks power and mount state once per minute while a dashboard tab is visible, without waking the USB drive. " +
     (fresh ? "Latest check is current." : "Waiting for a current observation; displayed values may be stale.")));
-  if (Number.isFinite(power.observed_at) && power.observed_at > 0)
-    summary.append(document.createTextNode(" Power / mount observed: "), stamp(power.observed_at), document.createTextNode("."));
+  if (powerReading.at > 0 && powerReading.at === mountReading.at)
+    summary.append(document.createTextNode(" Power / mount observed: "), stamp(powerReading.at), document.createTextNode("."));
+  else {
+    if (powerReading.at > 0) summary.append(document.createTextNode(" USB power observed: "), stamp(powerReading.at), document.createTextNode("."));
+    if (mountReading.at > 0) summary.append(document.createTextNode(" USB mount observed: "), stamp(mountReading.at), document.createTextNode("."));
+  }
   if (Number.isFinite(smart.at) && smart.at > 0)
     summary.append(document.createTextNode(" Last USB SMART check: "), stamp(smart.at), document.createTextNode("."));
+  return {powerReading, mountReading};
 }
 
 function renderBackupPreview(backup) {
@@ -251,7 +286,7 @@ function renderBackupPreview(backup) {
 
 function renderBackup(maintenance, now) {
   const backup = maintenance?.media_backup;
-  renderUsbTiles(backup, now);
+  const usbDisplay = renderUsbTiles(backup, now);
   renderBackupPreview(backup);
   const metrics = $("backup-metrics");
   for (const id of ["backup-metrics", "backup-progress", "backup-coverage", "backup-counts", "backup-temperature", "backup-health", "backup-history"])
@@ -329,7 +364,7 @@ function renderBackup(maintenance, now) {
   const power = backup.power_management || {};
   metric(metrics, "USB power management", power.enabled == null ? "Unavailable" : power.enabled ? "Enabled" : "Disabled");
   metric(metrics, "USB device (last observed)", power.connected == null ? "Unknown" : power.connected ? "Connected" : "Disconnected");
-  metric(metrics, "USB filesystem (last observed)", power.mounted == null ? "Unknown" : power.mounted ? "Mounted" : "Unmounted");
+  metric(metrics, "USB filesystem (last observed)", typeof usbDisplay.mountReading.value !== "boolean" ? "Waiting" : usbDisplay.mountReading.value ? "Mounted" : "Unmounted");
   metric(metrics, "Standby result", power.standby_result?.replaceAll("_", " ") || "—");
   if (power.last_error) metric(metrics, "USB power issue", power.last_error.replaceAll("_", " "));
   const monthly = backup.monthly_verification || {};
@@ -562,7 +597,8 @@ function renderDrives(drives) {
       const total = Math.min(...capacities.map(drive => drive.total_bytes));
       const free = Math.max(0, Math.min(total, ...capacities.map(drive => drive.free_bytes)));
       const label = node("div", undefined, "capacity-label");
-      label.append(node("span", capacities.some(drive => drive.space_stale) ? "Available space (last known · stale)" : "Available space (observed)"), node("span", `${size(free)} free / ${size(total)}`));
+      if (capacities.some(drive => drive.space_stale)) label.classList.add('live-reading-old');
+      label.append(node("span", "Available space (observed)"), node("span", `${size(free)} free / ${size(total)}`));
       const meter = node("meter"); meter.min = 0; meter.max = total; meter.value = free;
       meter.setAttribute("aria-label", title + " available space"); section.append(label, meter);
     }
@@ -827,6 +863,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => { void updateUsbViewing(false); });
 window.addEventListener('pageshow', () => { if (!document.hidden) void updateUsbViewing(true); });
 setInterval(() => {
+  if (current && lastFetch) {
+    const now = (current.served_at || Date.now()/1000) + (Date.now() - lastFetch)/1000;
+    renderArrayFreeSpace(current, now);
+    renderUsbTiles(current.maintenance?.media_backup, now);
+  }
   if (!connectionError && lastFetch && Date.now() - lastFetch > 15000) {
     $("notice").hidden = false;
     $("notice").textContent =

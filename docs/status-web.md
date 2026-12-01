@@ -449,3 +449,21 @@ download mapping and cleanup aliases. State capability/space checks are unchange
 Drive access reuses the independent cached reading. Browser freshness comes from
 this observation, not the unrelated service/diagnostic cache timestamp. Legacy
 manual diagnostics retain explicit full-space collection.
+
+## Retained live readings
+
+The three live monitors retain their last successful value during idle periods,
+failed queries and app/browser restarts. Array space is persisted in the app's
+state directory, with its source-path binding and original observation time. OMV
+persists USB last-known power/mount values in its private observer directory,
+bound to the registered drive. Each USB field has its own successful timestamp.
+Failed/unknown observations do not advance those times or erase known values;
+raw telemetry remains available separately for diagnostics and safety.
+
+After 150 seconds or an unconfirmed check, free-space values keep the same text
+with a slightly darker color. USB power/mount tiles keep their values and tints
+and show a small accessible exclamation icon at top right. Hover/focus context
+retains observation times. Before any known value exists, USB tiles show Waiting.
+SMART may still be Unknown independently. Timers age these indicators during a
+connection outage without issuing additional probes or changing the viewer lease.
+These display caches never make a stale reading into authorization for work.

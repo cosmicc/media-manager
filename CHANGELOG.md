@@ -3,6 +3,24 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.2 - 12.01.2026
+
+### Added
+
+- Persistent last-successful caches for media-array free space, USB mount and USB
+  power state, retaining their individual observation times across restarts.
+
+### Changed
+
+- Dim old free-space values without adding stale wording. Keep cached USB values
+  and show a small top-right exclamation badge when they are old or unconfirmed.
+- Show Waiting before a USB monitor has its first known reading.
+
+### Fixed
+
+- Failed or incomplete checks no longer replace known readings or advance their
+  success timestamps. Browser-side freshness indicators also age during outages.
+
 ## 4.1 - 12.01.2026
 
 ### Added

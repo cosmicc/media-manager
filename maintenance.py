@@ -220,6 +220,8 @@ def read_maintenance(state_db: str | Path) -> dict:
             combined['power_management'] = dict(max(
                 (observed_power, previous_power),
                 key=lambda record: max(observation_time(record, 'observed_at'), observation_time(record, 'updated_at'))))
+            if isinstance(observed_power.get('last_known'), dict):
+                combined['power_management'].setdefault('last_known', observed_power['last_known'])
         result['media_backup'] = combined
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
         pass  # Optional telemetry cannot weaken the independent safety marker.
@@ -781,6 +783,46 @@ def usb_viewers_active(directory: Path) -> bool:
         return False
 
 
+def cache_usb_display(config: dict, cached: dict, observed: dict, directory: Path) -> dict:
+    """Retain known UI values per field without changing raw power/safety evidence.
+
+    The observer owns this private cache under its independent lock. Bind it to
+    the registered USB identity; failed/unknown readings never advance known times.
+    """
+    from media_backup_power import binding
+    path = directory / 'last-known.json'
+    expected = binding(config)
+    known = {}
+    if path.exists():
+        try:
+            previous = root_config(path)
+            if previous.get('binding') == expected and isinstance(previous.get('last_known'), dict):
+                known = previous['last_known']
+        except (MaintenanceError, OSError, ValueError, TypeError):
+            LOG.warning('USB display cache unreadable; only verified observations will replace it')
+    clean = {}
+    for key, timestamp in (('power_state', 'power_observed_at'), ('mounted', 'mount_observed_at')):
+        def valid(value):
+            return value in ('active', 'idle', 'standby') if key == 'power_state' else type(value) is bool
+        at = known.get(timestamp)
+        if valid(known.get(key)) and type(at) in (int, float) and math.isfinite(at) and 0 <= at <= 10**12:
+            clean.update({key: known[key], timestamp: at})
+        elif valid(cached.get(key)):
+            # Legacy lifecycle records supply a last value but not a live query
+            # timestamp. Show them as cached, never as a fresh observation.
+            clean.update({key: cached[key], timestamp: 0})
+        at = observed.get('observed_at')
+        verified = observed.get('connected') is True or (key == 'mounted' and observed.get(key) is False)
+        if (verified and valid(observed.get(key)) and type(at) in (int, float)
+                and math.isfinite(at) and 0 < at <= 10**12):
+            clean.update({key: observed[key], timestamp: at})
+    try:
+        atomic_json(path, {'binding': expected, 'last_known': clean}, 0o600)
+    except OSError:
+        LOG.warning('USB display cache could not be persisted; current telemetry remains available')
+    return clean
+
+
 def observe_backup(settings: dict, state_directory: Path,
                    directory: Path = USB_STATUS_DIRECTORY) -> None:
     """Publish independent, bounded USB telemetry even during a long array job.
@@ -826,12 +868,15 @@ def observe_backup(settings: dict, state_directory: Path,
         config = (state['media_backup_config'] if state.get('active') and 'media_backup_config' in state
                   else configuration(settings.get('media_backup')))
         public = snapshot(config, state)
+        observed = {}
         if config.get('enabled'):
             ACTIVE_LOCK_FDS.add(lock.fileno())
             try:
-                public['power_management'].update(live_observation(config))
+                observed = live_observation(config)
             finally:
                 ACTIVE_LOCK_FDS.discard(lock.fileno())
+        known = cache_usb_display(config, public['power_management'], observed, directory)
+        public['power_management'].update(observed, last_known=known)
         public = validate_public_status(public)
         payload = json.dumps(public, separators=(',', ':'), allow_nan=False).encode()
         if len(payload) > 65536:

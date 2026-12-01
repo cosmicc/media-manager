@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.1** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.2** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -217,3 +217,7 @@ while a dashboard tab is visible; polling pauses when no visible viewers remain.
 SMART shows the last recorded check. An explicitly labeled example report is
 available before backup results exist. Upgrade both hosts with `sudo ./install.sh`
 (media first, then OMV) outside active maintenance.
+
+Live monitors retain their last known readings. Old free-space data uses darker
+text; old USB power/mount readings show a small exclamation badge. Successful
+readings remain cached across restarts until a new measurement arrives.
