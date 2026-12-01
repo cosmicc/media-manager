@@ -757,3 +757,15 @@ footer {
 .snapraid-drive.info { background: #55d9ed18; border-color: #55d9ed70; color: var(--cyan); }
 .backup-preview { margin-top: 20px; }
 .preview-label { color: var(--amber); font-weight: 600; }
+
+/* Old readings retain their value; freshness never changes tile dimensions. */
+.poll-strip #array-free-space.live-reading-old, .capacity-label.live-reading-old { color: #8998ac; }
+.snapraid-drive.has-stale-reading { position: relative; }
+.snapraid-drive.has-stale-reading > strong { padding-right: 14px; }
+.snapraid-drive > .live-stale-indicator {
+  position: absolute; top: 6px; right: 6px; width: 14px; height: 14px;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--amber); border-radius: 50%; color: var(--amber);
+  font-size: 11px; font-weight: 700; line-height: 1;
+}
+.live-stale-indicator:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }

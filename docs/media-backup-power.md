@@ -261,3 +261,10 @@ are required when structured power_mode fields are absent. Old unsupported
 cache entries from the previous parser are safely rechecked. The observer does not write power-state.json
 or acquire the worker lock; its own private lock prevents concurrent observers
 and is inherited by the power-query child. No Pushover alert is sent.
+
+The observer separately retains UI-only last-known power and mount values under
+its private lock in `last-known.json`. The cache is bound to registration identity
+and uses independent successful timestamps. Raw failed/unknown readings are never
+overwritten in the safety journal or used to authorize a power operation. The UI
+can show a historical value with an exclamation badge until a new live value is
+confirmed; no first value is fabricated.

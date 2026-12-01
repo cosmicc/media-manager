@@ -883,3 +883,24 @@ never silently substitute state/USB capacity. Legacy manual --collect/--drive
 retain their default behavior. Run tests/test_viewer_space.py, status/viewer
 tests and full release checks. Explicit same-version reissues follow the guarded
 tag/release replacement procedure in docs/releasing.md.
+
+## Last-known live monitor display (v4.2)
+
+Keep successful readings until replaced by another successful measurement. The
+space cache persists bounded numeric observations in STATE_DB's parent as
+`media-array-space.json`, bound to GUARD_DOWNLOAD_ROOT. OMV's independently locked
+observer writes root-private `last-known.json`, bound to the registered USB UUID,
+by-id device/type and method. Only its per-field values/timestamps cross in
+`power_management.last_known`; raw power_state/mounted/connection evidence stays
+unchanged and continues governing all safety decisions. Display caches never
+authorize writes, wake/mount/standby or restoration. Uninstall recognizes only
+the exact observer cache file; preserve normal app state caches during upgrades.
+
+Free-space text uses a slightly darker color when old, with no visible stale
+wording. USB power/mount tiles retain known values and tints with an accessible
+small top-right exclamation badge; show Waiting before any known reading. SMART
+classification stays independent. Track power and mount successful times
+separately, never refreshing one from the other or from a failed query. Recompute
+UI age without new requests during transport failures. Keep compact tile sizes.
+Run tests/test_live_monitor_cache.py, viewer-space/USB/protocol tests and browser
+checks for stale/failure/reload/recovery/offline presentation.
