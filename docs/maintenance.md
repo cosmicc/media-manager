@@ -6,7 +6,7 @@ Downloads are outside SnapRAID, so qBittorrent can continue downloading.
 
 - **OMV coordinator:** schedules and runs the bundled registered SnapRAID workflow.
 - **Docker-host agent:** accepts restricted SSH requests from OMV, stops/restores
-  only `sonarr` and `radarr`, flushes pending NFS writes and publishes Guard status.
+  `sonarr`, `radarr` and optionally enrolled `lidarr`, flushes pending NFS writes and publishes Guard status.
 - **Guard container:** reads its local maintenance marker and suspends torrent
   processing. It receives neither SSH credentials nor Docker socket access.
 
@@ -16,16 +16,16 @@ The SSH host address is operator configuration, never a production default.
 
 - Local Eastern time (`America/New_York`), following EST/EDT automatically.
 - At 02:00 daily, save original container identities, running states and restart
-  policies, disable automatic restarts, stop both apps and verify they stopped.
+  policies, disable automatic restarts, stop all enrolled apps and verify they stopped.
 - At or after 02:01, authorize the read-only array/diff gate and then run
   `/usr/local/sbin/snapraid-guarded-sync` on **OMV**, with
   no arguments, only after the Docker host confirms the hold and flushes NFS writes.
 - On Mondays, run `/usr/local/sbin/snapraid-guarded-scrub` on **OMV** immediately
-  after the daily sync succeeds, in the same coordinator invocation. Keep both
+  after the daily sync succeeds, in the same coordinator invocation. Keep all enrolled
   apps stopped throughout sync and scrub, with fresh remote hold/NFS-flush
   confirmation before each script. There is no separate scrub start time.
 - Automatic catch-up can add one scrub after a successful sync on other days,
-  using the coverage rules below. Keep both apps stopped through every planned job.
+  using the coverage rules below. Keep all enrolled apps stopped through every planned job.
 - Collect array SMART health before restoration; critical/incomplete results
   latch an operator-review hold. See [array protection and SMART](array-safety.md).
 - Restore original policies and start only previously running apps once all jobs
@@ -48,7 +48,7 @@ withhold SnapRAID execution. Lost finish acknowledgements are retried without
 re-running completed jobs or stopping already restored apps again.
 
 Other NFS/SMB clients, library writers, automatic image updaters and administrative
-Docker commands require separate coordination. This controls these two apps,
+Docker commands require separate coordination. This controls registered media apps,
 not every NFS client. Guard state and download storage must remain outside the
 protected array. Keep updates/recreation outside active maintenance.
 
@@ -495,7 +495,7 @@ and required safety checks operate normally without viewers.
 ## Startup grace before resuming processing
 
 The media-host helper retains the active maintenance marker for a full minute
-after the last previously running Sonarr/Radarr container starts. This also
+after the last previously running registered media container starts, including Lidarr when enrolled. This also
 suppresses Arr diagnostic requests while they initialize. The UI shows the startup
 wait through the existing maintenance status. Apps originally stopped remain
 stopped; if neither app needs to run, no startup delay is needed.
@@ -513,3 +513,23 @@ not repeat the delay or start/stop apps. Sync/scrub/USB timings continue measuri
 only their own jobs; completion notifications follow the final acknowledgement.
 No Arr API readiness polling or container/SSH privileges are added to Guard.
 Upgrade both host helpers outside active maintenance.
+
+
+## Optional Lidarr writer enrollment
+
+During an inactive media-host install/upgrade, the master installer discovers an
+exact container named `lidarr` and adds it to the existing root-only agent
+registration. It preserves the status path, keys, journal and original policies.
+Installations without Lidarr retain their existing behavior. Once enrolled, a
+missing/replaced Lidarr refuses maintenance or restoration; setup never silently
+removes a registered writer. Custom container names require deliberate future
+support and are not guessed. Legacy maintenance-only installers do not auto-enroll.
+
+Every new session snapshots Lidarr's Docker identity, original running state and
+restart policy alongside Sonarr/Radarr. It remains stopped through sync, scrub,
+backup and required observations; only originally running containers restart.
+The normal 60-second startup grace includes Lidarr. Existing active sessions keep
+their saved writer set; helper upgrades are still forbidden during active work.
+Upgrade media first, then OMV, outside maintenance when deploying this change.
+Lidarr's optional dashboard API credentials do not authorize Docker operations or
+music download processing; maintenance is enforced by its private host registration.

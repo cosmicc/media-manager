@@ -161,20 +161,17 @@ button:disabled {
 }
 .services {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: var(--space);
 }
 .service {
-  padding: 14px 22px;
+  padding: 12px 22px;
 }
 .service .service-state {
   font-size: 17px;
   margin: 2px 0;
   color: var(--muted);
-}
-.service .note {
-  margin-top: 5px;
 }
 .good {
   color: var(--green) !important;
@@ -530,6 +527,7 @@ footer {
     grid-template-columns: 1fr 1fr;
   }
   .services {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
   }
   .service {

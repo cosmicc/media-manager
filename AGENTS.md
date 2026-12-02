@@ -852,7 +852,7 @@ installer tests, plus the full suite and foreground/background browser checks.
 
 The polling-card free-space indicator after uptime uses only the original cached
 `Downloads mapping / free space` observation (the operator confirms this is the
-media array filesystem), with decimal TB/GB units and the format `Media Array: 3.2 TB Free`. Never sum duplicate cleanup
+media array filesystem), with binary TiB/GiB units shared with Drive access and the format `Media Array: 3.2 TiB Free`. Never sum duplicate cleanup
 aliases or fall back to state/USB storage. Preserve zero, unavailable and stale
 states; header refreshes must not launch storage queries.
 
@@ -914,3 +914,33 @@ separately, never refreshing one from the other or from a failed query. Recomput
 UI age without new requests during transport failures. Keep compact tile sizes.
 Run tests/test_live_monitor_cache.py, viewer-space/USB/protocol tests and browser
 checks for stale/failure/reload/recovery/offline presentation.
+
+
+## Optional Lidarr maintenance and compact dashboard
+
+Master media-host setup enrolls an exact `lidarr` container when present by adding
+`containers: ["sonarr", "radarr", "lidarr"]` to the existing private agent config.
+No arbitrary names, SSH verbs or Docker privileges are permitted. Legacy configs
+without this field retain the two established writers; legacy verify-only setup
+preserves an existing valid three-writer registration without enrolling new apps.
+Master enrollment runs under idle setup locks and retains the configured status
+path. Missing enrolled Lidarr must fail inspection rather than silently dropping it.
+Uninstall accepts the same bounded registration. Active journals retain their
+saved two/three-writer sets; new sessions snapshot every enrolled writer's identity,
+policy and running state. Hold/status/restore use that snapshot. The full existing
+startup grace includes Lidarr and retains fail-closed identity/restart checks.
+
+`LIDARR_URL`/`LIDARR_API_KEY` are optional status-only settings, discovered from its
+bound config.xml and published port or read using the shared hidden prompt guidance.
+`status_report.lidarr_status_instance` validates this pair separately from Guard
+routing; do not add Lidarr categories, tags, import checks or deletion authority.
+Lidarr diagnostics use authenticated GET `/api/v1/system/status` in the existing
+background collector, suppressed during maintenance. The container receives no
+Docker/SSH access. API keys remain in private configuration and redacted output.
+
+The five service cards have only name and status, with equal shorter spacing and
+responsive columns. USB SMART is named USB in the array SMART grid, using the same
+renderer, dimensions and actual health tints. Only USB power/mount stay in the
+backup card. Retain latest-measurement precedence and neutral unknown results.
+Run Lidarr, installer/uninstaller, remote maintenance, startup grace and status
+regressions plus desktop/tablet/mobile browser checks and the full root suite.

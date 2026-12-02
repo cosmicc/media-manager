@@ -417,6 +417,18 @@ def journal_data(path: Path, names: dict) -> dict:
         return {"available": True, "counts": counts, "pending": pending, "holds": holds, "orphan_holds": orphan_holds}
 
 
+def lidarr_status_instance():
+    """Read optional status-only credentials without enrolling music processing."""
+    from guard import ArrInstance, api_url
+    url = os.getenv("LIDARR_URL", "").strip()
+    key = os.getenv("LIDARR_API_KEY", "").strip()
+    if not url and not key:
+        return None
+    if not url or not key:
+        raise ValueError("Configure both LIDARR_URL and LIDARR_API_KEY")
+    return ArrInstance(api_url(url, "LIDARR_URL"), key, "")
+
+
 def collect_status(*, include_download_space: bool = True) -> dict:
     """Collect bounded diagnostics in an isolated process, never on an HTTP request."""
     from guard import ApiError, Config, Http, Qbit, VERSION, torrent_app
@@ -449,14 +461,22 @@ def collect_status(*, include_download_space: bool = True) -> dict:
     except Exception as exc:
         # Diagnostic boundary: keep independent sections available on failure.
         result["services"].append({"name": "qBittorrent", "ok": False, "detail": public_error(exc)})
-    for app in ("SONARR", "RADARR"):
+    for app in ("SONARR", "RADARR", "LIDARR"):
         instance = config.instances.get(app)
+        if app == "LIDARR":
+            try:
+                instance = lidarr_status_instance()
+            except ValueError:
+                result["services"].append({"name": "Lidarr", "configured": False,
+                                           "ok": False, "detail": "Invalid Lidarr status settings"})
+                continue
         service = {"name": app.title(), "configured": instance is not None, "ok": None, "detail": "Not configured"}
         if instance and maintenance["active"]:
-            service.update(detail="Maintenance: Sonarr/Radarr intentionally unavailable")
+            service.update(detail="Maintenance: media apps intentionally unavailable")
         elif instance:
             try:
-                data = Http().request("GET", instance.url + "/api/v3/system/status", headers={"X-Api-Key": instance.api_key})
+                endpoint = "/api/v1/system/status" if app == "LIDARR" else "/api/v3/system/status"
+                data = Http().request("GET", instance.url + endpoint, headers={"X-Api-Key": instance.api_key})
                 if not isinstance(data, dict) or not isinstance(data.get("version"), str) or not data["version"]:
                     raise ApiError("Invalid system status")
                 service.update(ok=True, detail="Authenticated · v" + private_text(data["version"]))

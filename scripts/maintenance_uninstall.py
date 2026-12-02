@@ -26,7 +26,7 @@ else:
     from maintenance_install import ARRAY_HELPER, GUARDED_HELPER, HELPER, LEGACY_HELPER, USER, InstallError, Installer, Paths
 
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
-from maintenance import USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE
+from maintenance import CONTAINERS, registered_containers, USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE
 
 
 class Uninstaller:
@@ -215,8 +215,12 @@ class Uninstaller:
         if role == "docker":
             config = self.paths.path("/etc/torrent-guard-maintenance-agent.json")
             data = self.json_data(config)
-            if data is not None and (set(data) != {"status_file"} or not isinstance(data["status_file"], str)):
+            if data is not None and (set(data) - {"status_file", "containers"} or not isinstance(data.get("status_file"), str)):
                 raise InstallError("Unrecognized agent configuration; review it before uninstalling")
+            try:
+                registered_containers((data or {}).get("containers", CONTAINERS))
+            except ValueError as exc:
+                raise InstallError("Unrecognized agent containers; preserved for review") from exc
             saved = Path(data["status_file"]) if data else self.paths.path("/config/torrent-guard/maintenance.json")
             marker = Path(state_dir) / "maintenance.json" if state_dir else saved
             if not marker.is_absolute() or marker.name != "maintenance.json" or data and marker != saved:

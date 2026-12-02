@@ -40,6 +40,7 @@ from torrent_guard_array import (WATCH_DIRECTORY, bounded_array_probe, check_sma
 
 ZONE = ZoneInfo("America/New_York")
 CONTAINERS = ("sonarr", "radarr")
+OPTIONAL_CONTAINER = "lidarr"
 MAINTENANCE_START_MINUTE = 2 * 60
 SYNC_START_MINUTE = MAINTENANCE_START_MINUTE + 1
 SESSION_START_CUTOFF_MINUTE = 6 * 60
@@ -457,10 +458,23 @@ def startup_boot_id() -> str:
     return boot
 
 
+def registered_containers(value=CONTAINERS) -> tuple[str, ...]:
+    """Accept only the two established writers and optional enrolled Lidarr.
+
+    The private registration cannot grant arbitrary Docker control. Saved active
+    sessions retain their original writer set across helper upgrades.
+    """
+    if not isinstance(value, (list, tuple)) or tuple(value) not in (
+            CONTAINERS, CONTAINERS + (OPTIONAL_CONTAINER,)):
+        raise ValueError("Invalid maintenance container registration")
+    return tuple(value)
+
+
 class Coordinator:
     """Run saved maintenance jobs while preventing overlapping imports."""
 
-    def __init__(self, directory: Path, status_file: Path):
+    def __init__(self, directory: Path, status_file: Path, *, container_names=CONTAINERS):
+        self.container_names = registered_containers(container_names)
         self.directory = directory
         self.path = directory / "state.json"
         self.status_file = status_file
@@ -470,7 +484,8 @@ class Coordinator:
                 or type(self.state.get("active")) is not bool
                 or not isinstance(self.state.get("jobs"), dict)
                 or not isinstance(self.state.get("containers"), dict)
-                or set(self.state["containers"]) != (set() if self.state.get("role") == "omv" else set(CONTAINERS))
+                or (set(self.state["containers"]) != set() if self.state.get("role") == "omv"
+                    else set(self.state["containers"]) not in (set(CONTAINERS), set(CONTAINERS + (OPTIONAL_CONTAINER,))))
                 or not isinstance(self.state.get("date"), str)
                 or not isinstance(self.state.get("detail"), str)
                 or (self.state.get("role") != "docker" and "sync" not in self.state["jobs"])
@@ -517,7 +532,7 @@ class Coordinator:
     def prepare(self, now: datetime, session: str | None = None) -> None:
         """Record original identities, running state and restart policies first."""
         containers = {}
-        for name in CONTAINERS:
+        for name in self.container_names:
             row = self.inspect(name)
             policy = row["HostConfig"]["RestartPolicy"]
             policy_name = policy["Name"] or "no"
@@ -530,7 +545,7 @@ class Coordinator:
                                 "policy": policy_name + (":" + str(count) if policy_name == "on-failure" and count else "")}
         self.state = {"schema": 1, "date": now.date().isoformat(), "active": True,
                       "containers": containers, "jobs": {"sync": "pending"},
-                      "detail": "Preparing maintenance; stopping Sonarr and Radarr"}
+                      "detail": "Preparing maintenance; stopping " + ", ".join(name.title() for name in self.container_names)}
         if now.weekday() == SCRUB_WEEKDAY:
             self.state["jobs"]["scrub"] = "pending"
         if session is not None:
@@ -629,7 +644,7 @@ class Coordinator:
             if self.inspect(name)["Id"] != saved["id"]:
                 raise MaintenanceError(name + " was replaced; cannot restore automatically")
         self.state['restoring'] = True
-        self.state["detail"] = "SnapRAID jobs finished; restoring Sonarr and Radarr"
+        self.state["detail"] = "SnapRAID jobs finished; restoring " + ", ".join(name.title() for name in self.state["containers"])
         self.save()
         restarted = False
         for name, saved in self.state["containers"].items():
@@ -680,7 +695,7 @@ class Coordinator:
                 grace = {'boot': boot, 'containers': expected,
                          'deadline': now + APP_STARTUP_GRACE_SECONDS}
                 self.state['startup_grace'] = grace
-            self.state['detail'] = (f'Sonarr/Radarr restored; waiting {APP_STARTUP_GRACE_SECONDS} seconds '
+            self.state['detail'] = (f'Media apps restored; waiting {APP_STARTUP_GRACE_SECONDS} seconds '
                                     'before resuming download checks and file processing')
             self.save()  # The public active marker remains true throughout startup.
             while True:
@@ -1765,7 +1780,8 @@ def ssh_command(config: dict, request: str) -> list[str]:
             config.get("user", "guard-maintenance") + "@" + config["host"], request]
 
 
-def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: Path = DEFAULT_STATUS) -> dict:
+def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: Path = DEFAULT_STATUS,
+                  *, container_names=CONTAINERS) -> dict:
     """Handle only fixed verbs/session IDs, under the Docker host's own lock."""
     if not isinstance(request, str) or len(request) > 90000:
         raise MaintenanceError('Oversized restricted maintenance request')
@@ -1782,7 +1798,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             if len(payload) > 65536:
                 raise ValueError('Oversized telemetry')
             decoded = json.loads(payload)
-            if isinstance(decoded, dict) and any(key in decoded for key in ('sonarr_running', 'radarr_running', 'restoration_confirmed')):
+            if isinstance(decoded, dict) and any(key in decoded for key in ('sonarr_running', 'radarr_running', 'lidarr_running', 'restoration_confirmed')):
                 raise ValueError('Telemetry cannot certify app state')
             public = validate_public_status(decoded)
         except (RuntimeError, ValueError, TypeError, KeyError, RecursionError) as exc:
@@ -1816,9 +1832,9 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise MaintenanceError("Docker-host maintenance operation still running") from exc
-        agent = Coordinator(directory, status_file)
+        agent = Coordinator(directory, status_file, container_names=container_names)
         if action == "check":
-            for name in CONTAINERS:
+            for name in agent.container_names:
                 agent.inspect(name)
             return {"ok": True, "session": session, "active": bool(agent.state and agent.state["active"])}
         if action == "begin" and (not agent.state or not agent.state["active"] and agent.state.get("session") != session):
@@ -1829,7 +1845,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             agent.state['snapraid'] = array
             agent.save()
         elif action == 'backup_status':
-            for name in CONTAINERS:
+            for name in agent.state["containers"]:
                 row = agent.inspect(name)
                 if row['Id'] != agent.state['containers'][name]['id']:
                     raise MaintenanceError('Container identity changed; backup status is unverified')
@@ -1851,15 +1867,15 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             os.sync()
             detail = {"begin": "Maintenance active; awaiting OMV SnapRAID jobs",
                       "sync": "Running SnapRAID sync on OMV", "scrub": "Running SnapRAID scrub on OMV",
-                      "media_backup": "Running weekly media backup on OMV; Sonarr/Radarr remain stopped",
-                      "hold": "Waiting for the next OMV maintenance job; Sonarr/Radarr remain stopped",
+                      "media_backup": "Running weekly media backup on OMV; registered media apps remain stopped",
+                      "hold": "Waiting for the next OMV maintenance job; registered media apps remain stopped",
                       "failed": "OMV maintenance held after failure; review OMV job logs"}[action]
             agent.state["detail"] = detail
             agent.save()
         result = {"ok": True, "session": session, "active": agent.state["active"]}
         if action == "status":
             states = {}
-            for name in CONTAINERS:
+            for name in agent.state["containers"]:
                 row = agent.inspect(name)
                 if row["Id"] != agent.state["containers"][name]["id"]:
                     raise MaintenanceError(name + " identity changed; current maintenance state unverified")
@@ -1876,12 +1892,14 @@ def main() -> int:
             return 1
         try:
             status_file = DEFAULT_STATUS
+            container_names = CONTAINERS
             if AGENT_CONFIG.exists():
                 config = root_config(AGENT_CONFIG)
-                if set(config) != {"status_file"} or not isinstance(config["status_file"], str) or not Path(config["status_file"]).is_absolute():
-                    raise MaintenanceError("Agent configuration permits only an absolute status_file")
+                if set(config) - {"status_file", "containers"} or not isinstance(config.get("status_file"), str) or not Path(config["status_file"]).is_absolute():
+                    raise MaintenanceError("Agent configuration requires an absolute status_file and registered containers")
                 status_file = Path(config["status_file"])
-            print(json.dumps(agent_request(sys.argv[2], status_file=status_file)))
+                container_names = registered_containers(config.get("containers", CONTAINERS))
+            print(json.dumps(agent_request(sys.argv[2], status_file=status_file, container_names=container_names)))
             return 0
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)

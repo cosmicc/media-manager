@@ -3,6 +3,24 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.5 - 12.01.2026
+
+### Added
+
+- Optional Lidarr maintenance enrollment and authenticated dashboard status, with
+  installer detection and private API credential recovery.
+
+### Changed
+
+- Shorten service cards to name/status only and add Lidarr to the responsive grid.
+- Move USB SMART beside array drive health, labeled USB, with matching dimensions
+  and actual health tints. USB power and mount remain in the backup card.
+
+### Fixed
+
+- Display media-array free space using the same binary units as Drive access,
+  avoiding mismatched 3.6 TB versus 3.2 TiB values for the same byte count.
+
 ## 4.4 - 12.01.2026
 
 ### Added

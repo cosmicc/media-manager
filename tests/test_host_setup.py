@@ -145,6 +145,22 @@ class ApplicationSetupTests(unittest.TestCase):
             self.assertIn(str(self.root / name), commands[up])
         self.assertFalse(any('down' in c for c in commands))
 
+    def test_lidarr_status_credentials_are_discovered_without_music_category(self):
+        self.names += 'lidarr\n'
+        self.values['LIDARR_API_KEY'] = 'REPLACE_ME'
+        config = self.root / 'lidarr-config'
+        config.mkdir()
+        (config / 'config.xml').write_text('<Config><ApiKey>lidarr-fixture-secret</ApiKey><UrlBase>/music</UrlBase></Config>')
+        self.container['Mounts'].append({'Destination': '/config', 'Type': 'bind', 'Source': str(config)})
+        self.container['NetworkSettings'] = {'Ports': {'8686/tcp': [{'HostPort': '18686'}]}}
+        self.saved_env()
+        self.app.configure(self.container)
+        values = read_values((self.root / '.env').read_text())
+        self.assertEqual(values['LIDARR_API_KEY'], 'lidarr-fixture-secret')
+        self.assertEqual(values['LIDARR_URL'], 'http://host.docker.internal:18686/music')
+        self.assertNotIn('LIDARR_CATEGORY', values)
+        self.ask.assert_not_called()
+
     def test_new_clone_recovers_state_ids_port_credentials_and_overrides(self):
         self.app.deploy()
         values = read_values((self.root / '.env').read_text())
@@ -412,6 +428,26 @@ class BootstrapTests(fixtures.InstallerFixture):
         def run(command, **kwargs):
             return self.real_run(command, **kwargs) if command[0] == 'bash' else self.command(command, **kwargs)
         self.installer.run = run
+
+    def test_lidarr_enrollment_preserves_config_and_is_idempotent(self):
+        self.installer.docker(fixtures.sample_key(), None)
+        path = self.paths.path('/etc/torrent-guard-maintenance-agent.json')
+        before = json.loads(path.read_text())
+        original = self.installer.run
+        self.installer.run = lambda args, **kwargs: ('sonarr\nradarr\nlidarr\n' if args[:3] == ['docker', 'container', 'ls']
+                                                     else original(args, **kwargs))
+        with patch('scripts.app_install.os.fchown'):
+            self.installer.enroll_lidarr()
+        after = json.loads(path.read_text())
+        self.assertEqual(after['status_file'], before['status_file'])
+        self.assertEqual(after['containers'], ['sonarr', 'radarr', 'lidarr'])
+        before_bytes, before_time = path.read_bytes(), path.stat().st_mtime_ns
+        self.installer.enroll_lidarr()
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (before_bytes, before_time))
+        self.rows.insert(2, {'Name': '/lidarr'})
+        with patch('scripts.host_setup.os.chown'):
+            self.installer.docker(fixtures.sample_key(), None)
+        self.assertEqual(path.read_bytes(), before_bytes)
 
     def test_owned_schedule_rebrands_only_exact_legacy_header(self):
         path = self.paths.path(WATCH_CRON)

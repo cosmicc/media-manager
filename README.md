@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.2** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -32,7 +32,7 @@ grace interval has elapsed (15 minutes by default).
   details expand individually. Recent decisions show five per page for 30 days.
   See [dashboard observations and upgrades](docs/status-web.md#snapraid-dashboard-v33).
 - Color-coded live logs and a Docker healthcheck show ongoing polling activity.
-- Optional [OMV/SnapRAID maintenance](docs/maintenance.md) stops Sonarr/Radarr
+- Optional [OMV/SnapRAID maintenance](docs/maintenance.md) stops Sonarr/Radarr and auto-detected Lidarr
   for daily 02:01 Eastern sync and weekly Monday scrub. Above 20% unscrubbed,
   automatic catch-up adds daily scrubs until the backlog reaches 5% or less.
   Apps stay stopped through planned jobs and resume after success. Media Manager
@@ -208,7 +208,7 @@ Drive capability checks exercise the four cleanup folders using
 unique probe files; writable aliases require `compose.orphans.yaml`.
 
 The polling card shows media array free space beside uptime, using the cached
-downloads filesystem check. Its once-per-minute updates run only while a
+downloads filesystem check. Both this value and Drive access use binary TiB/GiB units. Its once-per-minute updates run only while a
 dashboard tab is visible, like USB mount/power monitoring. After a capacity-limited backup, the backup card
 shows the estimated extra USB space needed, including reserve and copy workspace.
 
@@ -226,3 +226,10 @@ readings remain cached across restarts until a new measurement arrives. Visible-
 uses normal status refreshes, including behind a Host-rewriting reverse proxy.
 Viewer-header or state-storage failures appear as a dashboard warning; hardware
 checks stay asynchronous and limited to once per minute.
+
+
+Lidarr is optional: the installer detects its `lidarr` container for maintenance
+and recovers its dashboard URL/API key, prompting privately if needed. Manual
+status settings are `LIDARR_URL` and `LIDARR_API_KEY`; no music downloads are
+processed. The compact service cards show name/status only, and USB SMART appears
+beside the array drive health tiles. See [Lidarr enrollment](docs/maintenance.md#optional-lidarr-writer-enrollment).

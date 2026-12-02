@@ -25,7 +25,7 @@ from typing import Callable
 
 # The installers run from a checkout, not inside the Guard container.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from maintenance import ssh_command
+from maintenance import CONTAINERS, registered_containers, ssh_command
 from scripts.install_prompts import ask_with_help
 
 
@@ -320,11 +320,15 @@ class Installer:
         if self.existing(agent_config):
             self.info(agent_config, private=True)
             existing_config = json.loads(agent_config.read_text())
-            if not isinstance(existing_config, dict) or set(existing_config) != {"status_file"}:
+            if not isinstance(existing_config, dict) or set(existing_config) - {"status_file", "containers"}:
                 raise InstallError("Existing agent configuration differs; left unchanged")
-        rows = json.loads(self.run(["docker", "container", "inspect", "sonarr", "radarr", "media-manager"]))
-        if not isinstance(rows, list) or len(rows) != 3:
-            raise InstallError("Expected sonarr, radarr and media-manager containers")
+        try:
+            writers = registered_containers((existing_config or {}).get("containers", CONTAINERS))
+        except ValueError as exc:
+            raise InstallError("Invalid registered maintenance containers; left unchanged") from exc
+        rows = json.loads(self.run(["docker", "container", "inspect", *writers, "media-manager"]))
+        if not isinstance(rows, list) or len(rows) != len(writers) + 1:
+            raise InstallError("Expected registered media apps and media-manager containers")
         guard, = [row for row in rows if row.get("Name") == "/media-manager"]
         mounts = [mount for mount in guard.get("Mounts", []) if mount.get("Destination") == "/state" and mount.get("Type") == "bind"]
         if len(mounts) != 1 or mounts[0].get("RW") is not True:
@@ -334,6 +338,8 @@ class Installer:
         if not state.is_absolute() or not state.is_dir() or state.is_symlink() or not os.path.samefile(state, detected):
             raise InstallError("Guard state directory must match its existing /state bind")
         expected_config = {"status_file": str(state / "maintenance.json")}
+        if existing_config and "containers" in existing_config:
+            expected_config["containers"] = list(writers)
         if existing_config is not None and existing_config != expected_config:
             raise InstallError("Existing agent status path differs from Guard mount; left unchanged")
         authorized = self.paths.path("/var/lib/guard-maintenance-ssh/.ssh/authorized_keys")

@@ -90,6 +90,8 @@ class InstallerFixture(unittest.TestCase):
             self.assertEqual(command[-1], "check " + "0" * 32)
             self.assertIn("-oControlPath=none", command)
             return json.dumps({"ok": True, "active": False, "session": "0" * 32})
+        if command[:3] == ["docker", "container", "ls"]:
+            return "\n".join(row["Name"].lstrip("/") for row in self.rows)
         if command[0] == "docker":
             self.assertEqual(command[1:3], ["container", "inspect"])
             return json.dumps(self.rows)
