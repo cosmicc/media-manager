@@ -97,14 +97,12 @@ function renderArrayFreeSpace(data, now = data.served_at || Date.now()/1000) {
     return;
   }
   const bytes = drive.free_bytes;
-  const [unit, scale] = [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3], ["B", 1]]
-    .find(([, minimum]) => bytes >= minimum) || ["B", 1];
   const stale = retained || (data.media_array_space ? drive.stale === true
     || !Number.isFinite(drive.observed_at) || now - drive.observed_at > 150 || drive.observed_at > now + 30
     : data.stale === true || Boolean(data.collection_error) || data.cache_age_seconds > 180);
-  label.textContent = `Media Array: ${unit === "B" ? bytes : (bytes / scale).toFixed(1)} ${unit} Free`;
+  label.textContent = `Media Array: ${size(bytes)} Free`;
   label.className = stale ? "live-reading-old" : "";
-  label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (decimal units). Checked every minute while a dashboard tab is visible.`;
+  label.title = `Media array / downloads filesystem · ${stale ? "last-known" : "cached"} available space (binary units, matching Drive access). Checked every minute while a dashboard tab is visible.`;
   if (Number.isFinite(drive.observed_at)) label.title += ` Observed: ${fullTimestamp(new Date(drive.observed_at * 1000))}.`;
 }
 function stateText(text, state) {
@@ -181,12 +179,23 @@ function renderSnapraid(maintenance, now) {
   $("snapraid-smart").replaceChildren(document.createTextNode(`Last scheduled SMART check${smart.complete ? "" : " · incomplete; health is unverified"}: `), stamp(smart.at));
   for (const drive of smart.drives || []) {
     const status = ["good", "warning", "bad"].includes(drive.status) ? drive.status : "unknown";
-    const tile = node("article", undefined, "snapraid-drive " + status);
-    const label = node("strong", drive.name); label.title = drive.name;
-    tile.append(label, node("span", status[0].toUpperCase() + status.slice(1)));
-    drives.append(tile);
+    drives.append(smartDriveTile(drive.name, status));
   }
   if (!drives.children.length) empty(drives, "Drive inventory unavailable from the last SMART check.");
+}
+
+function smartDriveTile(name, status) {
+  const tile = node("article", undefined, "snapraid-drive " + status);
+  const label = node("strong", name); label.title = name;
+  tile.append(label, node("span", status[0].toUpperCase() + status.slice(1)));
+  return tile;
+}
+
+function renderUsbSmartTile(backup) {
+  const smart = usbSmartObservation(backup);
+  $("snapraid-drives").append(smartDriveTile("USB", smart.status));
+  if (Number.isFinite(smart.at) && smart.at > 0)
+    $("snapraid-smart").append(document.createTextNode(" · Last USB SMART check: "), stamp(smart.at));
 }
 
 // Classify the newest cached measurement, never a power observation or fresh probe.
@@ -210,7 +219,7 @@ function usbSmartObservation(backup) {
 }
 
 function renderUsbTiles(backup, now) {
-  const drives = $("usb-smart-drives"), smart = usbSmartObservation(backup);
+  const drives = $("usb-smart-drives");
   const power = backup?.power_management || {};
   function reading(field, timeField) {
     const valid = value => field === "mounted" ? typeof value === "boolean" : ["active", "idle", "standby"].includes(value);
@@ -246,7 +255,6 @@ function renderUsbTiles(backup, now) {
     return item;
   }
   drives.replaceChildren(
-    tile("USB SMART", smart.status[0].toUpperCase() + smart.status.slice(1), smart.status),
     tile("USB power", mode, mode === "Active" ? "good" : mode === "Standby" ? "info" : "unknown", powerReading.stale, powerReading.at),
     tile("USB mount", mount, mount === "Mounted" ? "good" : mount === "Unmounted" ? "info" : "unknown", mountReading.stale, mountReading.at));
   const fresh = !powerReading.stale && !mountReading.stale;
@@ -259,8 +267,6 @@ function renderUsbTiles(backup, now) {
     if (powerReading.at > 0) summary.append(document.createTextNode(" USB power observed: "), stamp(powerReading.at), document.createTextNode("."));
     if (mountReading.at > 0) summary.append(document.createTextNode(" USB mount observed: "), stamp(mountReading.at), document.createTextNode("."));
   }
-  if (Number.isFinite(smart.at) && smart.at > 0)
-    summary.append(document.createTextNode(" Last USB SMART check: "), stamp(smart.at), document.createTextNode("."));
   return {powerReading, mountReading};
 }
 
@@ -306,7 +312,8 @@ function renderBackup(maintenance, now) {
   for (const [key, label] of [["sync", "SnapRAID sync"], ["scrub", "SnapRAID scrub"]])
     metric(metrics, label, backup.jobs?.[key] ? `${backup.jobs[key]}${Number.isFinite(backup.job_seconds?.[key]) ? " · " + backupDuration(backup.job_seconds[key]) : ""}` : "Not scheduled");
   metric(metrics, "Maintenance", maintenance.active ? "Active · " + maintenance.detail : "Inactive");
-  metric(metrics, "Sonarr / Radarr", (typeof backup.sonarr_running === "boolean" && typeof backup.radarr_running === "boolean") ? `Sonarr ${backup.sonarr_running ? "running" : "stopped"} · Radarr ${backup.radarr_running ? "running" : "stopped"}` : "Unverified");
+  const appStates = ["sonarr", "radarr", "lidarr"].filter(name => typeof backup[name + "_running"] === "boolean");
+  metric(metrics, "Media apps", appStates.length ? appStates.map(name => `${name[0].toUpperCase() + name.slice(1)} ${backup[name + "_running"] ? "running" : "stopped"}`).join(" · ") : "Unverified");
   metric(metrics, "Restoration", backup.restoration_confirmed == null ? "Unverified" : backup.restoration_confirmed ? "Confirmed" : "Pending");
   const failure = backup.failure_code || backup.last_run?.failure_code;
   if (failure) metric(metrics, "Last backup failure", failure.replaceAll("_", " "));
@@ -641,6 +648,7 @@ function render(data) {
   current = data;
   renderSchedule(data);
   renderSnapraid(data.maintenance, data.served_at || Date.now()/1000);
+  renderUsbSmartTile(data.maintenance?.media_backup);
   renderRemovalRules(data.removal_rules);
   renderBackup(data.maintenance, data.served_at || Date.now()/1000);
   $("version").textContent = data.version ? "v" + data.version : "—";
@@ -693,14 +701,14 @@ function render(data) {
       : "—");
   const services =
     data.services ||
-    ["qBittorrent", "Sonarr", "Radarr"].map((name) => ({
+    ["qBittorrent", "Sonarr", "Radarr", "Lidarr"].map((name) => ({
       name,
       ok: null,
       detail: "Waiting for collection",
     }));
   if (data.maintenance?.active) {
     for (const service of services) {
-      if (["Sonarr", "Radarr"].includes(service.name)) {
+      if (["Sonarr", "Radarr", "Lidarr"].includes(service.name)) {
         service.ok = null;
         service.detail = "Maintenance: intentionally unavailable";
       }
@@ -739,7 +747,6 @@ function render(data) {
       box.append(
         node("h3", service.name),
         heading,
-        node("p", service.detail, "note"),
       );
       return box;
     }),

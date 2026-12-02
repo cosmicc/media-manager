@@ -123,7 +123,7 @@ PROMPT_HELP = {
     ),
 }
 
-for _app in ("SONARR", "RADARR"):
+for _app in ("SONARR", "RADARR", "LIDARR"):
     _title = _app.title()
     PROMPT_HELP.update({
         _app + "_URL": (

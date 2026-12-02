@@ -83,6 +83,18 @@ class StartupGraceTests(unittest.TestCase):
         self.assertTrue(read_maintenance(self.root / 'db')['active'])
         self.on_sleep = lambda: None
 
+    def test_enrolled_lidarr_waits_a_full_minute_before_processing_resumes(self):
+        self.rows['lidarr'] = json.loads(json.dumps(self.rows['radarr']))
+        self.rows['lidarr']['Id'] = 'lidarr-id'
+        self.controller.state['containers']['lidarr'] = {
+            'id': 'lidarr-id', 'running': True, 'policy': 'unless-stopped'}
+        self.controller.save()
+        self.reload()
+        self.controller.restore()
+        self.assertEqual(sum(self.sleeps), 60)
+        self.assertTrue(self.rows['lidarr']['State']['Running'])
+        self.assertFalse(read_maintenance(self.root / 'db')['active'])
+
     def test_full_minute_holds_checker_and_file_processing_after_both_start(self):
         self.controller.restore()
         self.assertEqual(sum(self.sleeps), 60)

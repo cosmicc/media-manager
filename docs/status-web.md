@@ -426,7 +426,7 @@ The compact tiles and below-tile timestamps remain unchanged.
 The polling card immediately after uptime displays the media array's available space
 from a dedicated viewer-gated read of the configured downloads filesystem. The operator confirms
 this filesystem is the same as the media array. Never sum cleanup aliases or
-substitute state/USB capacity. Use decimal units (for example, `Media Array: 3.2 TB Free`),
+substitute state/USB capacity. Use binary units shared with Drive access (for example, `Media Array: 3.2 TiB Free`),
 retain genuine zero, mark cached stale values and show unavailable when the check
 is missing/failed or the metric is invalid. Rendering never triggers a probe.
 
@@ -481,3 +481,20 @@ retains observation times. Before any known value exists, USB tiles show Waiting
 SMART may still be Unknown independently. Timers age these indicators during a
 connection outage without issuing additional probes or changing the viewer lease.
 These display caches never make a stale reading into authorization for work.
+
+
+## Lidarr and compact status cards
+
+The service grid includes qBittorrent, Sonarr, Radarr, Lidarr and Storage. Each
+card contains only its name and connection/access state; diagnostic details stay
+in the cached API response. Columns adapt to desktop, tablet and mobile widths.
+The optional Lidarr URL/key pair is collected through the installer or configured
+as `LIDARR_URL` and `LIDARR_API_KEY`. Only the background diagnostic collector
+reads its authenticated `/api/v1/system/status`; maintenance suppresses this check.
+This does not enroll music torrents in Guard processing.
+
+The USB SMART tile now sits alongside array drives, labeled **USB**, using the
+same two-row renderer, dimensions and actual Good/Warning/Bad/Unknown tints. Its
+last measurement time appears with the SMART observations. USB mount and power
+remain below in the backup card with their existing cached live behavior. No new
+SMART queries are triggered by moving the tile.

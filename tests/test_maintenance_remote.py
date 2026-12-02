@@ -93,7 +93,8 @@ class RemoteMaintenanceTests(unittest.TestCase):
         self.ssh.append(command)
         if self.fail_ssh:
             raise subprocess.CalledProcessError(255, command, stderr="private transport detail")
-        result = agent_request(command[-1], self.agent, self.marker)
+        result = agent_request(command[-1], self.agent, self.marker,
+                               container_names=getattr(self, "container_names", ("sonarr", "radarr")))
         if command[-1].startswith("finish ") and self.lose_finish:
             self.lose_finish = False
             raise subprocess.TimeoutExpired(command, 360)
@@ -103,6 +104,30 @@ class RemoteMaintenanceTests(unittest.TestCase):
 
     def at(self, day, hour, minute=0):
         return datetime(2026, 11, day, hour, minute, tzinfo=ZONE)
+
+    def test_enrolled_lidarr_is_stopped_through_both_monday_jobs(self):
+        self.rows['lidarr'] = json.loads(json.dumps(self.rows['radarr']))
+        self.rows['lidarr']['Id'] = 'lidarr-id'
+        self.container_names = ('sonarr', 'radarr', 'lidarr')
+        self.controller.tick(self.at(9, 2))
+        self.assertFalse(self.rows['lidarr']['State']['Running'])
+        self.controller.tick(self.at(9, 2, 1))
+        # process() checks all three are stopped before executing either job.
+        self.assertEqual(self.jobs, [self.paths['sync'], self.paths['scrub']])
+        self.assertTrue(self.rows['lidarr']['State']['Running'])
+        saved = json.loads((self.agent / 'state.json').read_text())
+        self.assertEqual(set(saved['containers']), set(self.container_names))
+
+    def test_lidarr_stays_stopped_when_sync_fails(self):
+        self.rows['lidarr'] = json.loads(json.dumps(self.rows['radarr']))
+        self.rows['lidarr']['Id'] = 'lidarr-id'
+        self.container_names = ('sonarr', 'radarr', 'lidarr')
+        self.returncode = 1
+        with self.assertRaises(MaintenanceError):
+            self.controller.tick(self.at(9, 2, 1))
+        self.assertTrue(self.controller.state['active'])
+        self.assertFalse(self.rows['lidarr']['State']['Running'])
+        self.assertFalse(any(call[0] == 'start' for call in self.calls))
 
     def test_two_hosts_monday_jobs_run_consecutively_with_independent_journals(self):
         self.controller.tick(self.at(9, 2))

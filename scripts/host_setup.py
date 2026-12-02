@@ -225,7 +225,26 @@ class UpgradeInstaller(Installer):
                 save_env(sudo_file, previous.replace(LEGACY_HELPER, HELPER), previous, (0, 0))
                 os.chmod(sudo_file, 0o440)
         super().docker(supplied_key, state_dir, prepare_key=prepare_key)
+        self.enroll_lidarr()
         self.retire_legacy_helper()
+
+    def enroll_lidarr(self) -> None:
+        """Add only the known Lidarr writer, under the caller's idle setup locks."""
+        names = self.run(["docker", "container", "ls", "-a", "--format", "{{.Names}}"])
+        if "lidarr" not in names.splitlines():
+            return
+        path = self.paths.path("/etc/torrent-guard-maintenance-agent.json")
+        self.info(path, private=True)
+        previous = path.read_text()
+        config = json.loads(previous)
+        from maintenance import CONTAINERS, registered_containers
+        writers = registered_containers(config.get("containers", CONTAINERS))
+        if "lidarr" in writers:
+            return
+        config["containers"] = list(CONTAINERS) + ["lidarr"]
+        from scripts.app_install import save_env
+        save_env(path, json.dumps(config, indent=2) + "\n", previous, (0, 0))
+        self.output("Enrolled Lidarr in coordinated maintenance")
 
     def account(self) -> bool:
         """Keep password login disabled while fixing a known non-PAM ! lock."""

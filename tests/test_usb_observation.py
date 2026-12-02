@@ -49,7 +49,7 @@ class ObservationTests(unittest.TestCase):
 
     def test_invalid_or_oversized_or_app_certifying_payload_rejected(self):
         for payload in (dict(self.payload, power_management={'power_state': 'wake'}),
-                        dict(self.payload, sonarr_running=True),
+                        dict(self.payload, sonarr_running=True), dict(self.payload, lidarr_running=True),
                         dict(self.payload, current_file='x' * 70000)):
             with self.assertRaises(maintenance.MaintenanceError):
                 maintenance.agent_request(self.request(payload), self.root, self.marker)

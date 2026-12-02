@@ -120,6 +120,16 @@ class UninstallTests(installer_tests.InstallerFixture):
         self.install_omv()
         self.assertNotEqual(self.paths.key.read_bytes(), original)
 
+    def test_registered_lidarr_configuration_remains_uninstallable(self):
+        self.installer.docker(installer_tests.sample_key(), None)
+        path = self.paths.path('/etc/torrent-guard-maintenance-agent.json')
+        data = json.loads(path.read_text())
+        data['containers'] = ['sonarr', 'radarr', 'lidarr']
+        path.write_text(json.dumps(data))
+        self.inactive_journal('docker')
+        self.apply('docker')
+        self.assertFalse(path.exists())
+
     def test_docker_uninstall_keeps_guard_database_and_all_media(self):
         self.installer.docker(sample_key(), None)
         self.group_exists = True

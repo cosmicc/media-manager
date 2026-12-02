@@ -150,7 +150,7 @@ class AppInstall:
                     key, base = document.findtext("ApiKey"), document.findtext("UrlBase") or ""
                 except ET.ParseError:
                     pass  # Ask rather than infer credentials from malformed XML.
-        port = "8989" if name == "sonarr" else "7878"
+        port = {"sonarr": "8989", "radarr": "7878", "lidarr": "8686"}[name]
         published = container.get("NetworkSettings", {}).get("Ports", {}).get(port + "/tcp") or []
         if published:
             port = published[0]["HostPort"]
@@ -194,6 +194,17 @@ class AppInstall:
                 values[app + "_API_KEY"] = key or self.prompt(app.title() + " API key", setting=app + "_API_KEY", hidden=True)
                 values[app + "_CATEGORY"] = self.prompt(app.title() + " qBittorrent category", values.get(app + "_CATEGORY", ""), setting=app + "_CATEGORY")
                 changes.update({app + suffix: values[app + suffix] for suffix in ("_URL", "_API_KEY", "_CATEGORY")})
+        lidarr = self.inspect("lidarr", optional=True)
+        if lidarr is not None or values.get("LIDARR_URL") or values.get("LIDARR_API_KEY"):
+            if self.missing(values.get("LIDARR_URL")) or self.missing(values.get("LIDARR_API_KEY")):
+                key, url = self.arr_defaults("lidarr", lidarr or {})
+                if self.missing(values.get("LIDARR_URL")):
+                    values["LIDARR_URL"] = url if key else self.prompt(
+                        "Lidarr API URL", url, setting="LIDARR_URL")
+                if self.missing(values.get("LIDARR_API_KEY")):
+                    values["LIDARR_API_KEY"] = key or self.prompt(
+                        "Lidarr API key", setting="LIDARR_API_KEY", hidden=True)
+                changes.update({key: values[key] for key in ("LIDARR_URL", "LIDARR_API_KEY")})
         if self.missing(values.get("DOWNLOADS_HOST_PATH")):
             values["DOWNLOADS_HOST_PATH"] = self.prompt("Host download folder containing complete/ and incomplete/", setting="DOWNLOADS_HOST_PATH")
             values["QBIT_DOWNLOAD_ROOT"] = self.prompt("Download root seen inside qBittorrent", values["QBIT_DOWNLOAD_ROOT"], setting="QBIT_DOWNLOAD_ROOT")
@@ -293,7 +304,7 @@ class AppInstall:
             if volume.get("target") == "/state" and (volume.get("type") != "bind" or not os.path.samefile(volume["source"], state)):
                 raise InstallError("Compose state differs from the saved journal bind; remove conflicting shell overrides")
         environment = service["environment"]
-        self.run([sys.executable, "-c", "import sys;sys.path.insert(0,sys.argv[1]);from guard import Config;Config.from_env()", str(self.root)],
+        self.run([sys.executable, "-c", "import sys;sys.path.insert(0,sys.argv[1]);from guard import Config;Config.from_env();from status_report import lidarr_status_instance;lidarr_status_instance()", str(self.root)],
                  env={**os.environ, **{key: str(value) for key, value in environment.items() if value is not None}})
         # Test only a newly-created private probe, under Guard's actual IDs.
         # No existing journal/log ownership is changed during an upgrade.
