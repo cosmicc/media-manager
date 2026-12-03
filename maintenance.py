@@ -331,7 +331,7 @@ def validate_array_status(data: dict) -> dict:
         if not isinstance(value, dict) or set(value) - set(allowed):
             raise ValueError("Invalid array status fields")
 
-    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule"))
+    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule", "failure_reason"))
     if not number(data.get("updated_at")):
         raise ValueError("Invalid array status timestamp")
     fields(data.get("jobs", {}), ("sync", "scrub"))
@@ -371,6 +371,10 @@ def validate_array_status(data: dict) -> dict:
                 raise ValueError("Invalid array drive status")
     if "schedule" in data:
         validate_schedule_status(data["schedule"])
+    if "failure_reason" in data:
+        reason = data["failure_reason"]
+        if not isinstance(reason, str) or len(reason) > 600 or not reason.isprintable() or "/" in reason or "\\" in reason:
+            raise ValueError("Invalid maintenance failure reason")
     if len(json.dumps(data).encode()) > 8192:
         raise ValueError("Oversized array status")
     return data
@@ -383,6 +387,10 @@ def array_snapshot(state: dict) -> dict:
     erase the previous scrub. Publication timestamps never refresh sample dates.
     """
     result = json.loads(json.dumps(state.get("snapraid_status", {})))
+    result.pop("failure_reason", None)
+    failure = state.get("job_failure", {})
+    if state.get("active") and isinstance(failure, dict) and failure.get("reason"):
+        result["failure_reason"] = re.sub(r"/[^\s]*", "[local path]", failure["reason"])[:600]
     result["updated_at"] = time.time()
     if "schedule_status" in state:
         result["schedule"] = state["schedule_status"]
@@ -1237,11 +1245,13 @@ class RemoteCoordinator(Coordinator):
         jobs = self.state["jobs"]
         phases = ", ".join(job + "=" + phase for job, phase in jobs.items())
         failure = self.state.get("job_failure", {})
-        reason = "Coordinator could not finish; check OMV maintenance/job logs."
+        reason = failure.get("reason") or "Coordinator could not finish; check OMV maintenance/job logs."
         if isinstance(failure, dict) and failure.get("job") in JOBS and jobs.get(failure["job"]) == "failed":
             job = failure["job"]
             code = failure.get("exit_code")
-            if failure.get("kind") == "exit" and type(code) is int:
+            if failure.get("reason"):
+                reason = failure["reason"]
+            elif failure.get("kind") == "exit" and type(code) is int:
                 reason = f"SnapRAID {job} script exited with status {code}."
             elif failure.get("kind") == "launch":
                 reason = f"SnapRAID {job} script could not be launched."
@@ -1250,6 +1260,8 @@ class RemoteCoordinator(Coordinator):
         # Stable across restart and subsequent generic interrupted-job errors.
         # Other incidents use a private hash, never their raw exception text.
         identity = phases + reason + str(self.state.get("job_attempts", {}))
+        if failure.get("kind") == "preflight":
+            identity += str(failure.get("at"))
         if reason.startswith("Coordinator"):
             identity += hashlib.sha256(str(error).encode()).hexdigest()
         event = "failure:" + hashlib.sha256(identity.encode()).hexdigest()
@@ -1273,7 +1285,8 @@ class RemoteCoordinator(Coordinator):
             pass  # Notification-only check; the original maintenance error wins.
         message = (f"Session {self.state['date']} / {self.state['session']}\n"
                    + phases + "\n" + reason + "\n" + apps + "\n"
-                   "Maintenance hold active; automatic restart withheld; upgrade blocked.\n"
+                   "Maintenance hold active; automatic restart withheld.\n"
+                   + ("Coordinator log: " + failure["log"] + "\n" if failure.get("log") else "") +
                    "On OMV: inspect job logs and fix the cause. Once no SnapRAID/guarded jobs "
                    "are running, authorize retry:\n"
                    "sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped")
@@ -1285,6 +1298,8 @@ class RemoteCoordinator(Coordinator):
         self.notify("pre_sync_blocked:" + str(self.state.get("pre_sync_attempts", 0)),
                     "CRITICAL: SnapRAID sync/scrub BLOCKED",
                     result["reason"] + "\n" + diff_summary(result.get("counts"))
+                    + ("\nCoordinator log: " + self.state["job_failure"]["log"]
+                       if self.state.get("job_failure", {}).get("log") else "")
                     + "\nSonarr/Radarr remain stopped. Review OMV guarded logs and fix the cause. "
                     "No sync was started. Once no jobs remain running, use the explicit maintenance retry command.",
                     priority=1)
@@ -1499,6 +1514,17 @@ class RemoteCoordinator(Coordinator):
             workflow.__exit__(None, None, None)
             self._guarded_workflow = None
 
+    def guarded_failure(self, job: str, error: Exception, workflow=None) -> dict:
+        """Save a bounded controlled reason; private audit carries detailed observations."""
+        from snapraid_guarded import failure_reason
+        failure = {"job": job, "kind": "preflight", "at": time.time(),
+                   "reason": failure_reason(error)}
+        audit = getattr(workflow, 'audit', None)
+        if audit and audit.path:
+            failure['log'] = str(audit.path)
+        self.state['job_failure'] = failure
+        return failure
+
     def execute_job(self, path: Path, job: str, options: dict):
         """Use the exact packaged wrappers' shared in-process engine after its gate."""
         workflow = getattr(self, "_guarded_workflow", None)
@@ -1508,6 +1534,8 @@ class RemoteCoordinator(Coordinator):
             getattr(workflow, job)()
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             LOG.error("Bundled SnapRAID %s failed: %s", job, error)
+            self._guarded_failure = self.guarded_failure(job, error, workflow)
+            workflow.audit.write('FAIL job ' + job + ': ' + type(error).__name__ + ': ' + str(error))
             self.close_guarded_workflow()
             return subprocess.CompletedProcess([str(path)], 1)
         if not hasattr(self, "_guarded_observations"):
@@ -1520,6 +1548,7 @@ class RemoteCoordinator(Coordinator):
         """Reconfirm the remote hold immediately before executing an OMV job."""
         self.remote(job)
         from snapraid_guarded import Workflow, managed_installation
+        workflow = None
         try:
             managed = managed_installation()
             if managed and getattr(self, "_guarded_workflow", None) is None:
@@ -1530,20 +1559,21 @@ class RemoteCoordinator(Coordinator):
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             LOG.error("Registered guarded preflight failed: %s", error)
             self.state["jobs"][job] = "failed"
-            self.state["job_failure"] = {"job": job, "kind": "preflight", "at": time.time()}
+            failure = self.guarded_failure(job, error, workflow)
             if job == "sync" and self.state.get("array_checks_v1"):
                 self.state["pre_sync_attempts"] = self.state.get("pre_sync_attempts", 0) + 1
                 self.state["pre_sync"] = {"passed": False, "counts": None,
-                                          "reason": "Registered array preflight failed; inspect OMV guarded logs."}
+                                          "reason": failure["reason"]}
             self.save()
             if job == "sync" and self.state.get("array_checks_v1"):
                 self.notify_pre_sync_blocked()
-            raise ArrayHold("Registered guarded preflight failed; inspect OMV logs before retrying") from error
+            raise ArrayHold(failure["reason"]) from error
         if job == "sync" and self.state.get("array_checks_v1"):
             self.state["pre_sync"] = None
             self.state.pop("array_scan_at", None)
             self.state["pre_sync_attempts"] = self.state.get("pre_sync_attempts", 0) + 1
             self.save()
+            gate_failure = None
             if managed:
                 from torrent_guard_array import CommandResult, evaluate_pre_sync
                 workflow = self._guarded_workflow
@@ -1553,15 +1583,22 @@ class RemoteCoordinator(Coordinator):
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     LOG.error("Bundled pre-sync gate failed: %s", error)
                     code = 1
+                    gate_failure = self.guarded_failure(job, error, workflow)
+                    workflow.audit.write("FAIL gate: " + type(error).__name__ + ": " + str(error))
                 report = 'TG_DIFF_V1 ' + json.dumps(workflow.gate) if workflow.gate else ''
                 result = evaluate_pre_sync(CommandResult(code, report, True),
                                            self.state["diff_max_changed_percent"], self.snapraid_config)
             else:
                 result = pre_sync_check(self.state["diff_max_changed_percent"], self.diff_timeout, self.snapraid_config)
+            if gate_failure is not None:
+                result['reason'] = gate_failure['reason']
             self.state["pre_sync"] = result
             if not result["passed"]:
                 self.state["jobs"]["sync"] = "failed"
-                self.state["job_failure"] = {"job": "sync", "kind": "preflight", "at": time.time()}
+                if gate_failure is None:
+                    from snapraid_guarded import GuardedError
+                    self.guarded_failure('sync', GuardedError(result['reason']),
+                                         getattr(self, '_guarded_workflow', None))
                 self.save()
                 LOG.error("Pre-sync array safety check blocked maintenance: %s", result["reason"])
                 self.notify_pre_sync_blocked()
@@ -1580,6 +1617,11 @@ class RemoteCoordinator(Coordinator):
         try:
             super().run_job(job)
         except MaintenanceError:
+            if getattr(self, '_guarded_failure', None):
+                self.state['job_failure'].update(self._guarded_failure)
+                self.state['job_failure']['kind'] = 'exit'
+                self.save()
+                self._guarded_failure = None
             # A script that exited unsuccessfully has ended. Collect read-only
             # health evidence too, while preserving its original error and hold.
             # Never do this for an unlaunched/interrupted or precheck-blocked job.
@@ -2053,14 +2095,19 @@ def main() -> int:
             else:
                 coordinator.tick()
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
+            failure = (coordinator.state or {}).get('job_failure', {})
+            reason = failure.get('reason') or str(exc)[:800]
+            detail = "Maintenance held: " + reason
+            repeated = bool(coordinator.state and coordinator.state.get('detail') == detail)
             if coordinator.state and coordinator.state.get("active"):
-                coordinator.state["detail"] = "Maintenance held: " + str(exc)[:800]
+                coordinator.state["detail"] = detail
                 try:
                     coordinator.save()
                     coordinator.remote("failed")
                 except (MaintenanceError, OSError, ValueError) as save_error:
                     print("Cannot publish maintenance hold: " + str(save_error), file=sys.stderr)
-            print("Maintenance error: " + str(exc), file=sys.stderr)
+            if not repeated:
+                print("Maintenance error: " + reason, file=sys.stderr)
             return 1
     return 0
 

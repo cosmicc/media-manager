@@ -95,3 +95,77 @@ scripts intact; fix the reported problem and rerun the installer.
 Legacy verify-only maintenance installers do not migrate the guarded workflow.
 Use master setup. Explicit uninstall removes exact packaged wrappers/engine while
 preserving the native array, registration and archived originals for review.
+
+## v4.6 locks, diagnostics and held-helper repair
+
+The compatible native lock remains `/run/lock/snapraid-guarded.lock`. A root-owned
+`/run/lock` may be writable when its sticky bit is set (normally mode 1777).
+All other application lock directories remain root-owned and not group/other
+writable, even if sticky. Lock files must be root-owned protected regular files.
+No system directory permissions are changed, and existing lock inodes are never
+unlinked or replaced. Opens refuse symlinks; exclusive flock remains nonblocking,
+and child processes retain inherited exclusion descriptors.
+
+Before native lock acquisition or any preflight check, the engine opens a daily
+root-private `YYYYMMDD-coordinator.log` in `/var/log/snapraid-guarded`. It records
+checks and their outcomes, exception type/message, expected/observed mount
+identities and metadata ownership/mode/size. It never dumps credentials,
+environment variables, SSH key contents or notification configuration. Treat
+these local logs as private: they include filesystem paths and UUIDs.
+
+If the normal destination cannot safely be opened, the fallback is
+`/var/lib/torrent-guard-maintenance-array/logs/YYYYMMDD-coordinator.log` under the
+existing protected array state directory. Unsafe directories/files/symlinks are
+left untouched. A fallback audit does **not** bypass the original operation-log
+permission/free-space gates or authorize SnapRAID. If neither destination is
+safe, work stops and reports that no safe log destination exists.
+
+Optional `log_retention_days` in `/etc/media-manager-snapraid.json` accepts an
+integer from 1 through 3650, default 30. At audit startup, only expired owned,
+regular generated coordinator/console/detail logs are pruned; unfamiliar files
+and symlinks are preserved. Retention applies to each destination when used.
+The maintenance journal retains a bounded sanitized failure reason and the
+actual audit path. Pushover includes that reason/location; the dashboard shows
+the reason (with filesystem paths redacted) via the existing cached restricted status channel. Upgrade both
+helpers for the new status field. Repeated failed ticks keep the recorded cause,
+do not repeat preflight and deduplicate alerts; an explicit retry creates a new
+attempt. Existing old failures cannot retroactively recover an exception/log.
+
+### Repair an existing failed hold without restarting apps
+
+Normal installation still refuses active maintenance. To update only the
+already installed helper bundle during a **failed** hold, first confirm no
+maintenance, SnapRAID, backup or SMART worker remains running. From the checkout
+on each host, fast-forward as the checkout owner, then repair **media first, OMV
+second**:
+
+```bash
+git pull --ff-only
+# On the media host:
+sudo python3 install.py media --no-update --repair-held-helpers
+# On OMV, in its own updated checkout:
+sudo python3 install.py omv --no-update --repair-held-helpers
+```
+
+Use the direct Python command so an older launcher cannot reject the new flag.
+A dirty/diverged checkout needs reconciliation; never reset it to force an update.
+The media agent must have a matching active marker and recorded OMV failure.
+OMV must have a failed job, no running job and no restoration in progress.
+Repair rechecks processes/session under the setup/journal/watcher/observer/backup/
+array locks, plus the compatible native guarded lock on OMV. Busy or uncertain
+state refuses repair. No lock is removed to make it available.
+
+Repair replaces helper code only. It does not run array preflight, change
+registrations/schedules, deploy Guard, retry jobs, restore policies or restart
+containers. Both journals, completed jobs, original container states and safety
+holds remain intact. After repairing the cause and reviewing the logs, authorize
+recovery deliberately on OMV:
+
+```bash
+sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped
+```
+
+The next scheduled tick performs fresh checks and resumes the saved plan. A
+completed sync is preserved when retrying a failed scrub. Use normal installation
+after recovery to deploy the updated dashboard/container; publication alone does
+not deploy either production host.

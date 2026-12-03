@@ -144,6 +144,10 @@ function renderSnapraid(maintenance, now) {
   const running = Object.entries(data.current_jobs || {}).find(([, phase]) => phase === "running");
   $("snapraid-state").textContent = stale ? "Last-known status · stale" : running ? `Running ${running[0]}` : "Last scheduled observations";
   $("snapraid-state").className = stale ? "warn" : "note";
+  if (data.failure_reason) {
+    $("snapraid-state").textContent = "Maintenance held: " + data.failure_reason;
+    $("snapraid-state").className = "warn";
+  }
   $("snapraid-observed").replaceChildren(document.createTextNode("Status published "), stamp(data.updated_at),
     document.createTextNode(" · historical results and samples retain their own observation times."));
   function metric(label, value, at) {

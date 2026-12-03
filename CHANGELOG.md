@@ -3,6 +3,32 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.6 - 12.02.2026
+
+### Added
+
+- Private daily coordinator logs before guarded lock/preflight checks, including
+  check results, exact exceptions, mount identities and metadata permissions.
+- Configurable log retention (30 days by default), a protected fallback log
+  destination, and specific failure reasons in the journal, alerts and dashboard.
+- Explicit helper-only repair during failed maintenance holds, requiring idle
+  processes and acquired runtime locks while preserving all recovery state.
+
+### Changed
+
+- Keep a recorded failure reason visible through repeated coordinator ticks;
+  repeated holds do not rerun preflight or repeat the same error log/alert.
+- Document failed-hold upgrades and deliberate operator retry separately from
+  normal installation and container deployment.
+
+### Fixed
+
+- Accept root-owned sticky-bit-protected `/run/lock` for the compatible guarded
+  lock inode while retaining strict private directory/file permissions,
+  no-follow opens, nonblocking locks and inherited writer exclusion.
+- Give failed preflight notifications the actual coordinator log location,
+  including fallback logs, before any SnapRAID command has created operation logs.
+
 ## 4.5 - 12.01.2026
 
 ### Added

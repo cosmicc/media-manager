@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -233,3 +233,8 @@ and recovers its dashboard URL/API key, prompting privately if needed. Manual
 status settings are `LIDARR_URL` and `LIDARR_API_KEY`; no music downloads are
 processed. The compact service cards show name/status only, and USB SMART appears
 beside the array drive health tiles. See [Lidarr enrollment](docs/maintenance.md#optional-lidarr-writer-enrollment).
+
+For a failed SnapRAID maintenance hold, v4.6 provides private preflight logs and an
+explicit helper-only repair that preserves stopped apps and recovery state.
+See [failed-hold recovery and log retention](docs/guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair)
+before upgrading a held system. Maintenance retry remains an explicit operator action.

@@ -498,3 +498,16 @@ same two-row renderer, dimensions and actual Good/Warning/Bad/Unknown tints. Its
 last measurement time appears with the SMART observations. USB mount and power
 remain below in the backup card with their existing cached live behavior. No new
 SMART queries are triggered by moving the tile.
+
+
+## Guarded failure reasons (v4.6)
+
+The restricted array-status payload accepts an optional printable
+`failure_reason` of at most 600 characters. Derive it only from the journal's
+controlled guarded failure reason; replace filesystem paths with `[local path]`
+before publication. The receiving validator rejects path separators. No raw
+command output, private audit paths, UUIDs, tokens or configuration dumps cross
+this field. Show it as text in the existing SnapRAID status line, using the
+approved warning tint. Clear it when no active job failure remains; refreshing
+must only read cached status. Exact local diagnostics and actual log destinations
+remain in the private coordinator audit/journal and administrator alerts.

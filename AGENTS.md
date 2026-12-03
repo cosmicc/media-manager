@@ -944,3 +944,32 @@ renderer, dimensions and actual health tints. Only USB power/mount stay in the
 backup card. Retain latest-measurement precedence and neutral unknown results.
 Run Lidarr, installer/uninstaller, remote maintenance, startup grace and status
 regressions plus desktop/tablet/mobile browser checks and the full root suite.
+
+## v4.6 guarded diagnostics and failed-hold helper repairs
+
+Read [guarded recovery](docs/guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair)
+before changing lock validation, audit retention or `--repair-held-helpers`.
+`guarded_lock()` retains the native `/run/lock/snapraid-guarded.lock` inode and
+nonblocking nofollow/flock semantics. Only root-owned sticky `/run/lock` may have
+group/other writes; private application lock directories remain strict. Never
+chmod system directories or unlink/replace locks. Preserve inherited lock FDs.
+
+`CoordinatorLog` opens a root-private daily audit before native lock/preflight,
+with a protected array-state fallback. Record each check/result and filesystem
+observations; never dump configuration, credentials, key contents or command
+output. Only bounded controlled failure reasons cross the restricted array status
+schema; the browser renders them as text using the existing navy/cyan palette.
+Retain actual local audit paths in the private journal/alerts. Keep held ticks
+quiet and failure notifications deduplicated. `log_retention_days` in guarded
+registration defaults to 30; prune only exact generated owned regular log names.
+Fallback logging never weakens operation-log permission/free-space checks.
+
+Helper-only repair is explicit, under setup/journal/watcher/observer/backup/array
+locks and OMV's native guarded lock, with processes/session rechecked. Require a
+failed journal with no running jobs; the media agent also needs its matching active
+failure marker. Preserve journals, saved container states, completed jobs, holds,
+registrations and schedules byte-for-byte. No deployment, retry, container control
+or array preflight during repair. Normal setup remains idle-only. Run
+`tests/test_guarded_recovery.py`, `tests/test_host_setup_locks.py`, bundled/config-link,
+notification, restricted-status and all root tests. Fixture checks do not validate
+production disks or authorize host deployment.

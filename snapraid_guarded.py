@@ -4,8 +4,8 @@ The same synchronous, locked transaction owns the gate and parity operation.
 Only private metadata/log storage is written by this module; SnapRAID itself owns
 parity/content writes. No cached report is accepted as permission for a new job.
 """
-from contextlib import ExitStack
-from datetime import datetime
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timedelta
 import fcntl
 import json
 import os
@@ -22,7 +22,9 @@ SETTINGS = Path('/etc/media-manager-snapraid.json')
 SNAPRAID = '/usr/bin/snapraid'
 LOG_DIRECTORY = Path('/var/log/snapraid-guarded')
 LOCK = Path('/run/lock/snapraid-guarded.lock')
+SYSTEM_LOCK_DIRECTORY = Path('/run/lock')
 ARRAY_DIRECTORY = Path('/var/lib/torrent-guard-maintenance-array')
+FALLBACK_LOG_DIRECTORY = ARRAY_DIRECTORY / 'logs'
 WRAPPER_MARKER = '# media-manager bundled SnapRAID wrapper v1'
 DIFF_KEYS = ('equal', 'added', 'removed', 'updated', 'moved', 'copied', 'restored', 'relocated')
 DEFAULT_LIMITS = dict(added=250, removed=50, updated=100, moved=100,
@@ -37,6 +39,96 @@ def require(condition: bool, message: str) -> None:
     """Fail closed with an operator-readable reason."""
     if not condition:
         raise GuardedError(message)
+
+
+def failure_reason(error: Exception) -> str:
+    """Publish only controlled check messages or OS reasons, never command output."""
+    if isinstance(error, GuardedError):
+        text = str(error)
+    elif isinstance(error, OSError):
+        text = f"{type(error).__name__}: {error.strerror or 'filesystem operation failed'}"
+    else:
+        text = type(error).__name__ + ': guarded observation failed'
+    return ''.join(char if char.isprintable() else ' ' for char in text)[:600]
+
+
+class CoordinatorLog:
+    """Private daily audit opened before preflight, with a protected fallback.
+
+    Only fixed diagnostic labels, registered filesystem observations and controlled
+    exceptions belong here. Never pass environment/configuration dumps or output.
+    Directory descriptors anchor creation and retention; no existing inode is replaced.
+    """
+
+    def __init__(self, retention_days: int = 30):
+        require(type(retention_days) is int and 1 <= retention_days <= 3650,
+                'log_retention_days must be an integer from 1 to 3650')
+        self.path = None
+        self.stream = None
+        self.errors = []
+        for directory in (LOG_DIRECTORY, FALLBACK_LOG_DIRECTORY):
+            try:
+                parent = directory.parent.lstat()
+                require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+                        and not parent.st_mode & 0o022, 'Unsafe coordinator log parent directory')
+                directory.mkdir(mode=0o700, exist_ok=True)
+                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    info = os.fstat(fd)
+                    require(info.st_uid == 0 and not info.st_mode & 0o022,
+                            'Unsafe coordinator log directory')
+                    name = datetime.now(ZoneInfo('America/New_York')).strftime('%Y%m%d-coordinator.log')
+                    output = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                     0o600, dir_fd=fd)
+                    try:
+                        info = os.fstat(output)
+                        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                                and not info.st_mode & 0o077 and info.st_nlink == 1,
+                                'Unsafe coordinator log file')
+                        self.stream = os.fdopen(output, 'a', buffering=1)
+                    except BaseException:
+                        os.close(output)
+                        raise
+                    self.path = directory / name
+                    self.write('Coordinator preflight audit opened')
+                    self.prune(fd, retention_days)
+                finally:
+                    os.close(fd)
+                break
+            except (OSError, GuardedError) as error:
+                if self.stream is not None:
+                    self.stream.close()
+                    self.stream = None
+                    self.path = None
+                self.errors.append(f'{directory}: {failure_reason(error)}')
+        if self.stream is None:
+            raise GuardedError('No safe coordinator log destination: ' + '; '.join(self.errors))
+        for error in self.errors:
+            self.write('Logging fallback: ' + error)
+
+    def prune(self, directory_fd: int, retention_days: int) -> None:
+        """Remove only old owned regular generated logs, without following links."""
+        cutoff = datetime.now(ZoneInfo('America/New_York')).date() - timedelta(days=retention_days)
+        for name in os.listdir(directory_fd):
+            if not re.fullmatch(r'[0-9]{8}(?:-coordinator|-[0-9]{6}-[0-9]+-[0-9]+-[0-9]+-(?:status|diff|sync|scrub)\.(?:console|detail))\.log', name):
+                continue
+            try:
+                day = datetime.strptime(name[:8], '%Y%m%d').date()
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                if day < cutoff and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022:
+                    os.unlink(name, dir_fd=directory_fd)
+            except (OSError, ValueError):
+                continue  # Retention must never remove unfamiliar files or weaken a gate.
+
+    def write(self, text: str) -> None:
+        """Append a single bounded diagnostic record and flush before a possible crash."""
+        safe = ''.join(char if char.isprintable() else ' ' for char in text)[:8192]
+        self.stream.write(datetime.now(ZoneInfo('America/New_York')).isoformat() + ' ' + safe + '\n')
+        self.stream.flush()
+
+    def close(self) -> None:
+        """Close this invocation's daily audit descriptor."""
+        self.stream.close()
 
 
 def private_file(path: Path, *, private=False) -> bytes:
@@ -73,7 +165,7 @@ def read_snapraid_config(path: Path, *, root: Path = Path('/')) -> tuple[Path, b
         def protected_directory(descriptor):
             info = os.fstat(descriptor)
             require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
-                    and not info.st_mode & 0o022, 'Unsafe SnapRAID configuration directory')
+                    and not info.st_mode & 0o022, f'Unsafe SnapRAID configuration directory: {os.readlink(f"/proc/self/fd/{descriptor}")} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
 
         directory = open_at(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         protected_directory(directory)
@@ -110,7 +202,7 @@ def read_snapraid_config(path: Path, *, root: Path = Path('/')) -> tuple[Path, b
             descriptor = open_at(component, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, parents[-1])
             actual = os.fstat(descriptor)
             require(stat.S_ISREG(actual.st_mode) and actual.st_uid == 0
-                    and not actual.st_mode & 0o022, 'Unsafe SnapRAID configuration target')
+                    and not actual.st_mode & 0o022, f'Unsafe SnapRAID configuration target: {root.joinpath(*resolved, component)} uid={actual.st_uid} mode={stat.S_IMODE(actual.st_mode):04o}')
             require((actual.st_dev, actual.st_ino) == (info.st_dev, info.st_ino),
                     'SnapRAID configuration changed while opening')
             raw = bytearray()
@@ -242,6 +334,8 @@ def validate_settings(config: dict) -> dict:
     require(isinstance(config['required_excludes'], list)
             and all(isinstance(value, str) and value for value in config['required_excludes']),
             'Invalid required exclusions')
+    require(type(config.get('log_retention_days', 30)) is int
+            and 1 <= config.get('log_retention_days', 30) <= 3650, 'Invalid log_retention_days')
     return config
 
 
@@ -272,6 +366,40 @@ def managed_installation() -> bool:
         return False
 
 
+@contextmanager
+def guarded_lock(path: Path, audit=None):
+    """Hold the compatible protected inode without truncating, replacing or waiting."""
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        sticky_system = path.parent == SYSTEM_LOCK_DIRECTORY and bool(info.st_mode & stat.S_ISVTX)
+        detail = f'{path.parent} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}'
+        if audit:
+            audit.write('CHECK lock directory ' + detail)
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+                and (not info.st_mode & 0o022 or sticky_system),
+                'Unsafe guarded lock directory: ' + detail)
+        fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    stream = os.fdopen(fd, 'r+b')
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                f'Unsafe guarded lock: {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise GuardedError('Another guarded job or USB backup holds the array lock') from error
+        if audit:
+            audit.write(f'PASS lock {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
+        yield stream.fileno()
+    finally:
+        stream.close()
+
+
+
 class Workflow:
     """One locked gate and synchronous operation; no cross-job gate reuse."""
 
@@ -285,12 +413,14 @@ class Workflow:
         self.status_timeout = status_timeout
         self.diff_timeout = diff_timeout
         self.post_sync_verified = False
+        self.audit = None
 
     def __enter__(self):
         require(os.geteuid() == 0, 'Run guarded maintenance as root')
         try:
             previous_mask = os.umask(0o077)
             self.stack.callback(os.umask, previous_mask)
+            self.start_log()
             self.lock(LOCK)
             # A blocked kernel I/O child inherits these locks until it exits.
             from media_backup_common import ACTIVE_LOCK_FDS
@@ -298,8 +428,12 @@ class Workflow:
             ACTIVE_LOCK_FDS.update(self.fds)
             self.preflight()
             return self
-        except BaseException:
-            self.stack.close()
+        except BaseException as error:
+            try:
+                if self.audit:
+                    self.audit.write('FAIL ' + type(error).__name__ + ': ' + str(error))
+            finally:
+                self.stack.close()
             raise
 
     def __exit__(self, *_exception):
@@ -307,19 +441,7 @@ class Workflow:
 
     def lock(self, path: Path) -> None:
         """Open a stable lock inode without truncation; never unlink locks."""
-        info = path.parent.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                'Unsafe guarded lock directory')
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        stream = self.stack.enter_context(os.fdopen(fd, 'r+b'))
-        info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                'Unsafe guarded lock')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise GuardedError('Another guarded job or USB backup holds the array lock') from error
-        self.fds.append(stream.fileno())
+        self.fds.append(self.stack.enter_context(guarded_lock(path, self.audit)))
 
     def writer_lock(self) -> None:
         """Exclude the integrated USB worker before any parity-changing command."""
@@ -328,41 +450,78 @@ class Workflow:
             from media_backup_common import ACTIVE_LOCK_FDS
             ACTIVE_LOCK_FDS.update(self.fds)
 
+    def start_log(self) -> None:
+        """Open the daily coordinator audit before the first check."""
+        if self.audit is None:
+            self.audit = CoordinatorLog(self.config.get('log_retention_days', 30))
+            self.stack.callback(self.audit.close)
+
+    def check(self, label: str, function):
+        """Audit each preflight observation and preserve its exact private exception."""
+        self.audit.write('CHECK ' + label)
+        try:
+            result = function()
+        except Exception as error:
+            # Inputs here are filesystem observations, never credentials or API output.
+            self.audit.write('FAIL ' + label + ': ' + type(error).__name__ + ': ' + str(error))
+            raise
+        self.audit.write('PASS ' + label)
+        return result
+
     def preflight(self) -> None:
         """Recheck exact topology, mounted UUIDs, metadata and log filesystem space."""
-        binary = Path(SNAPRAID)
-        info = binary.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
-                and not info.st_mode & 0o022 and os.access(binary, os.X_OK),
-                'SnapRAID binary is missing or unsafe')
-        target, raw = read_snapraid_config(Path(self.config['config']))
-        require(getattr(self, 'config_target', target) == target,
-                'SnapRAID configuration symlink target changed during the workflow')
+        self.start_log()
+        def binary_check():
+            binary = Path(SNAPRAID)
+            info = binary.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                    and not info.st_mode & 0o022 and os.access(binary, os.X_OK),
+                    f'SnapRAID binary is missing or unsafe: {binary} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
+        self.check('SnapRAID executable', binary_check)
+        target, raw = self.check('native configuration ' + self.config['config'],
+                                 lambda: read_snapraid_config(Path(self.config['config'])))
+        self.check('configuration target identity', lambda: require(
+            getattr(self, 'config_target', target) == target,
+            'SnapRAID configuration symlink target changed during the workflow'))
         self.config_target = target
-        current = layout(raw.decode())
-        expected = self.config['layout']
+        current = self.check('configuration topology', lambda: layout(raw.decode()))
         for kind in ('data', 'parity', 'content'):
-            require(current[kind] == expected[kind], 'Config mismatch for registered ' + kind)
-        require(all(value in current['excludes'] for value in self.config['required_excludes']),
-                'Required SnapRAID exclusion missing')
+            self.check('registered ' + kind, lambda: require(
+                current[kind] == self.config['layout'][kind], 'Config mismatch for registered ' + kind))
+        self.check('required exclusions', lambda: require(
+            all(value in current['excludes'] for value in self.config['required_excludes']),
+            'Required SnapRAID exclusion missing'))
         for path, record in self.config['mounts'].items():
-            require(mount_record(path) == record, 'Array mount/UUID/filesystem identity changed')
+            def mount_check():
+                observed = mount_record(path)
+                self.audit.write(f'MOUNT {path} expected={record!r} observed={observed!r}')
+                require(observed == record, 'Array mount/UUID/filesystem identity changed: ' + path)
+            self.check('mount ' + path, mount_check)
         for path in [*current['content'], *(row['path'] for row in current['parity'])]:
-            info = Path(path).lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_size > 0, 'Parity or content metadata missing/empty')
-        LOG_DIRECTORY.mkdir(mode=0o750, exist_ok=True)
-        info = LOG_DIRECTORY.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                'Unsafe guarded log directory')
-        space = os.statvfs(LOG_DIRECTORY)
-        require(space.f_bavail * space.f_frsize >= 1024**3, 'Less than 1 GiB free on log filesystem')
-        for process in Path('/proc').iterdir():
-            if process.name.isdigit():
-                try:
-                    require((process / 'comm').read_text().strip() != 'snapraid',
-                            'An independent SnapRAID process is running')
-                except (FileNotFoundError, ProcessLookupError):
-                    continue
+            def metadata_check():
+                info = Path(path).lstat()
+                self.audit.write(f'FILE {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o} size={info.st_size}')
+                require(stat.S_ISREG(info.st_mode) and info.st_size > 0,
+                        'Parity or content metadata missing/empty: ' + path)
+            self.check('metadata ' + path, metadata_check)
+        def log_check():
+            LOG_DIRECTORY.mkdir(mode=0o750, exist_ok=True)
+            info = LOG_DIRECTORY.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                    f'Unsafe guarded log directory: {LOG_DIRECTORY} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
+            space = os.statvfs(LOG_DIRECTORY)
+            self.audit.write(f'LOG free_bytes={space.f_bavail * space.f_frsize}')
+            require(space.f_bavail * space.f_frsize >= 1024**3, 'Less than 1 GiB free on log filesystem')
+        self.check('operation log directory and free space', log_check)
+        def process_check():
+            for process in Path('/proc').iterdir():
+                if process.name.isdigit():
+                    try:
+                        require((process / 'comm').read_text().strip() != 'snapraid',
+                                'An independent SnapRAID process is running: PID ' + process.name)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+        self.check('independent SnapRAID processes', process_check)
 
     def call(self, operation: str, *arguments: str) -> tuple[int, str, dict]:
         """Run SnapRAID with separate private logs and inherited exclusion locks."""
@@ -480,6 +639,7 @@ class Workflow:
         # A standalone scrub/restart always collects its own fresh observation.
         require(self.post_sync_verified or self.status() == 'ok', 'Cannot scrub unsynchronized parity')
         self.post_sync_verified = False
+        self.audit = None
         require(self.diff()['state'] == 'equal', 'Cannot scrub: file changes present')
         self.preflight()
         code, _text, summary = self.call('scrub', '-p', str(self.config['scrub_percent']),
@@ -495,8 +655,10 @@ def main(argv=None) -> int:
     if len(arguments) != 1 or arguments[0] not in ('preflight', 'diff', 'check-sync', 'sync', 'scrub'):
         print('Usage: snapraid-guarded preflight|diff|check-sync|sync|scrub', file=sys.stderr)
         return 64
+    workflow = None
     try:
-        with Workflow() as workflow:
+        workflow = Workflow()
+        with workflow:
             mode = arguments[0]
             if mode == 'check-sync':
                 try:
@@ -513,7 +675,9 @@ def main(argv=None) -> int:
                         'Differences or unfinished sync found')
         return 0
     except (GuardedError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        print('Guarded maintenance stopped: ' + str(error), file=sys.stderr)
+        print('Guarded maintenance stopped: ' + failure_reason(error), file=sys.stderr)
+        if workflow and workflow.audit and workflow.audit.path:
+            print('Coordinator log: ' + str(workflow.audit.path), file=sys.stderr)
         return 1
 
 

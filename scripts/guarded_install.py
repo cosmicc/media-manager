@@ -137,10 +137,13 @@ def _install_guarded_workflow(installer, connection: dict) -> None:
                 or saved['scrub_percent'] != old['scrub_percent']
                 or saved['scrub_older_than_days'] != old['scrub_older_than_days']):
             raise InstallError('Saved guarded registration differs from legacy policy')
+    workflow = Workflow(saved)
     try:
-        Workflow(saved).preflight()  # Only metadata/mount checks; never status/diff/sync.
+        workflow.preflight()  # Only metadata/mount checks; never status/diff/sync.
     except (GuardedError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         raise InstallError('Guarded registration preflight failed; no scripts replaced: ' + str(error)) from error
+    finally:
+        workflow.stack.close()
     archive = installer.paths.path(str(ARRAY_DIRECTORY))
     installer.directory(archive, private=True)
     for name, content in installed.items():

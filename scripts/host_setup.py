@@ -20,6 +20,7 @@ import tempfile
 from maintenance import (atomic_json, ssh_command, pushover_keys,
                          USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE)
 from media_backup_common import BackupError
+from snapraid_guarded import GuardedError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_install import install_guarded_workflow
@@ -258,19 +259,40 @@ class UpgradeInstaller(Installer):
 
 
 @contextmanager
-def idle_setup(role: str):
+def idle_setup(role: str, *, repair_held_helpers: bool = False):
     """Refuse upgrades during observed maintenance and serialize local setup runs."""
     checks = Uninstaller()
     if checks.processes():
         raise InstallError("Maintenance/SnapRAID is running; rerun this installer after it finishes")
     private = Path("/var/lib/torrent-guard-maintenance" + ("-agent" if role == "media" else ""))
+
+    def allowed(state):
+        """Accept idle setup or an explicit, identifiable failed session only."""
+        if repair_held_helpers:
+            if (not isinstance(state, dict) or state.get('schema') != 1 or state.get('active') is not True
+                    or not isinstance(state.get('session'), str)
+                    or not re.fullmatch(r'[0-9a-f]{32}', state['session'])):
+                return False
+            jobs = state.get('jobs')
+            if role == 'media':
+                return (state.get('role') == 'docker' and jobs == {}
+                        and state.get('detail') == 'OMV maintenance held after failure; review OMV job logs')
+            return (isinstance(jobs, dict) and jobs and 'failed' in jobs.values()
+                    and all(phase in ('pending', 'failed', 'complete') for phase in jobs.values())
+                    and not state.get('restoring'))
+        return state is None or state.get('schema') == 1 and state.get('active') is False
+
     state = checks.json_data(private / "state.json")
-    if state is not None and (state.get("schema") != 1 or state.get("active") is not False):
-        raise InstallError("Maintenance is active or needs recovery; complete it before upgrading")
+    if not allowed(state):
+        raise InstallError("Helper repair requires a failed hold with no running jobs; normal upgrades require idle maintenance")
+    original_session = state.get("session") if state else None
     if role == "media":
         config = checks.json_data(Path("/etc/torrent-guard-maintenance-agent.json"))
         marker = checks.json_data(Path(config["status_file"]) if config else Path("/config/torrent-guard/maintenance.json"))
-        if marker is not None and (marker.get("schema") != 1 or marker.get("active") is not False):
+        if repair_held_helpers and (not isinstance(marker, dict) or marker.get('active') is not True
+                                    or marker.get('session') != state.get('session')):
+            raise InstallError("Helper repair requires a matching active Guard marker")
+        if not repair_held_helpers and marker is not None and (marker.get("schema") != 1 or marker.get("active") is not False):
             raise InstallError("Guard still has an active maintenance hold; recover it before upgrading")
     lock_path = Path("/run/lock/torrent-guard-setup-" + role + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,9 +316,25 @@ def idle_setup(role: str):
         with checks.locks([private / "state.json"],
                           backup_lock_factory=backup_lock if role == "omv" else None):
             state = checks.json_data(private / "state.json")
-            if state is not None and (state.get("schema") != 1 or state.get("active") is not False):
+            if not allowed(state):
                 raise InstallError("Maintenance started during setup; rerun after it finishes")
-            yield
+            if repair_held_helpers and state.get('session') != original_session:
+                raise InstallError("Maintenance session changed during repair; operation withheld")
+            if repair_held_helpers and role == 'media':
+                current_marker = checks.json_data(Path(config['status_file']) if config else Path('/config/torrent-guard/maintenance.json'))
+                if (not isinstance(current_marker, dict) or current_marker.get('schema') != 1
+                        or current_marker.get('active') is not True or current_marker.get('session') != original_session):
+                    raise InstallError("Guard hold changed during repair; operation withheld")
+            if checks.processes():
+                raise InstallError("Maintenance worker appeared during setup; operation withheld")
+            if repair_held_helpers and role == 'omv':
+                from snapraid_guarded import guarded_lock, LOCK
+                # The array lock is already held; exclude standalone guarded jobs too.
+                # No preflight, retry, scheduling or container operation runs here.
+                with guarded_lock(LOCK):
+                    yield
+            else:
+                yield
 
 
 def configure_omv_schedule(installer: Installer, execute=run) -> None:
@@ -539,18 +577,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=("media", "omv"))
     parser.add_argument("--no-update", action="store_true", help="use this checkout revision without fetching (offline/testing)")
+    parser.add_argument('--repair-held-helpers', action='store_true',
+                        help='replace installed helper code only during a failed hold; preserve journals and containers')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("Run with sudo/root")
+    setup_context = (idle_setup(args.role, repair_held_helpers=True)
+                     if args.repair_held_helpers else idle_setup(args.role))
     try:
-        with idle_setup(args.role):
+        with setup_context:
             if not args.no_update and update_checkout(ROOT):
                 # Release the setup lock before restarting with the new modules.
                 rerun = True
             else:
                 rerun = False
                 installer = UpgradeInstaller()
-                if args.role == "media":
+                if args.repair_held_helpers:
+                    if not installer.existing(installer.paths.path(HELPER)):
+                        raise InstallError("Helper repair requires the installed media-maintenance bundle")
+                    installer.helper()
+                    installer.output("Helper code repaired. Journals and holds preserved; no jobs or containers restarted.")
+                elif args.role == "media":
                     installer.required(("docker", "ssh-keygen", "sshd", "visudo", "useradd", "getent"))
                     run(["docker", "compose", "version"])
                     state = AppInstall(ROOT, run).deploy()
@@ -559,8 +606,9 @@ def main() -> int:
                 else:
                     install_omv(installer)
         if rerun:
-            os.execv(sys.executable, [sys.executable, str(ROOT / "install.py"), args.role, "--no-update"])
-    except (InstallError, BackupError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
+            os.execv(sys.executable, [sys.executable, str(ROOT / "install.py"), args.role, "--no-update"]
+                     + (["--repair-held-helpers"] if args.repair_held_helpers else []))
+    except (InstallError, BackupError, GuardedError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print("Setup stopped: " + str(exc), file=sys.stderr)
         return 1
     return 0

@@ -172,7 +172,7 @@ class NotificationSequenceTests(remote.RemoteMaintenanceTests):
         self.assertIn('sync=failed', message)
         self.assertIn('exited with status 23', message)
         self.assertIn('Sonarr: stopped; Radarr: stopped', message)
-        self.assertIn('upgrade blocked', message)
+        self.assertIn('automatic restart withheld', message)
         self.assertIn('retry --confirm-jobs-stopped', message)
         self.assertIn('no SnapRAID/guarded jobs are running', message)
         self.assertIn('SUMMARY: array needs attention.', message)
