@@ -10,7 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from array_fixtures import ata_data
 import torrent_guard_array as checks
@@ -193,6 +193,15 @@ class DeviceTests(unittest.TestCase):
             self.assertFalse(report['critical'])
             self.assertEqual(sum(command[0] == checks.SMARTCTL for command in calls), 2)
             self.assertFalse(any('-t' in command for command in calls))
+            calls.clear()
+            callback = Mock()
+            with patch('torrent_guard_array.os.stat', side_effect=device_stat), patch('torrent_guard_array.read_command', side_effect=run) as reader:
+                report = checks.check_smart_health('', root, 'locked-fixture', preflight=callback, pass_fds=(123,))
+            self.assertTrue(report['complete'])
+            self.assertEqual(callback.call_count, 2)
+            self.assertFalse(any(command[-1] == 'preflight' for command in calls))
+            self.assertTrue(all(call.kwargs.get('pass_fds') == (123,) for call in reader.call_args_list))
+
             counts = {}
             def swapped(path, *args, **kwargs):
                 value = device_stat(path, *args, **kwargs)

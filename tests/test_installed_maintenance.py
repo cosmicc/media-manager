@@ -119,3 +119,79 @@ class InstalledMaintenanceTests(InstallerFixture):
         report = self.installed_status({})
         self.assertEqual(report['status'], 'complete')
         self.assertEqual(report['result'], 'complete')
+
+
+INSTALLED_CANCEL_COMMAND = textwrap.dedent('''\
+    import json, os, runpy, subprocess, sys
+    from contextlib import ExitStack
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    entry, config, state = map(Path, sys.argv[1:4])
+    confirmed = sys.argv[4] == 'confirmed'
+    sys.path.insert(0, str(entry.parent))
+    assert not (entry.parent / 'maintenance.py').exists()
+    import maintenance_cancel as cancel
+    import media_backup_control as control
+    import snapraid_guarded as guarded
+    control.LOCK = state.parent / 'backup.lock'
+    guarded.LOCK = state.parent / 'native.lock'
+    original_lstat, original_fstat = Path.lstat, os.fstat
+    def root_info(info):
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+        fields['st_uid'] = 0
+        return SimpleNamespace(**fields)
+    def health(coordinator, workflow):
+        assert sys.modules['maintenance'].__file__ == str(entry)
+        assert len(workflow.fds) == 4  # Journal, backup, array and native exclusion.
+    def remote(command, **kwargs):
+        action = command[-1].split()[0]
+        assert action.startswith('array_status:') or action == 'cancel_finish'
+        current = json.loads((state/'state.json').read_text())
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
+            'ok': True, 'session': current['session'],
+            'active': False if action == 'cancel_finish' else current['active'],
+            'cancelled': action == 'cancel_finish'}))
+    sys.argv = [str(entry), 'cancel', '--config', str(config), '--state-dir', str(state)]
+    if confirmed: sys.argv.append('--confirm-jobs-stopped')
+    with (patch.object(os, 'geteuid', return_value=0),
+          patch.object(Path, 'lstat', lambda path: root_info(original_lstat(path))),
+          patch.object(os, 'fstat', lambda fd: root_info(original_fstat(fd))),
+          patch.object(cancel, 'assert_workers_stopped'),
+          patch.object(cancel, 'production_health', side_effect=health),
+          patch.object(guarded, 'Workflow', side_effect=lambda **kwargs: SimpleNamespace(stack=ExitStack(), fds=[])),
+          patch.object(subprocess, 'run', side_effect=remote)):
+        runpy.run_path(str(entry), run_name='__main__')
+''')
+
+
+class InstalledCancellationTests(InstallerFixture):
+    """The real extensionless CLI loads the installed cancellation sidecar and canonical alias."""
+
+    def test_installed_cancel_requires_confirmation_then_records_cancelled(self):
+        self.installer.helper()
+        entry = self.paths.path(HELPER)
+        state = self.root / 'coordinator'
+        state.mkdir(mode=0o700)
+        config = self.root / 'omv.json'
+        config.write_text(json.dumps({'host': 'fixture.invalid', 'identity_file': '/fixture/key',
+                                     'known_hosts_file': '/fixture/known-hosts'}))
+        config.chmod(0o600)
+        journal = state / 'state.json'
+        journal.write_text(json.dumps({'schema': 1, 'role': 'omv', 'containers': {}, 'active': True,
+            'date': '2026-12-02', 'session': 'a' * 32, 'detail': 'Failed', 'jobs': {'sync': 'failed'}}))
+        journal.chmod(0o600)
+        original = journal.read_bytes()
+        for confirmation, code in (('unconfirmed', 2), ('confirmed', 0)):
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', INSTALLED_CANCEL_COMMAND,
+                                    str(entry), str(config), str(state), confirmation],
+                                    cwd=self.root, env={**os.environ, 'PYTHONPATH': ''},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, code, result.stderr)
+            if code:
+                self.assertEqual(journal.read_bytes(), original)
+                self.assertIn('requires --confirm-jobs-stopped', result.stderr)
+        saved = json.loads(journal.read_text())
+        self.assertFalse(saved['active'])
+        self.assertEqual(saved['jobs']['sync'], 'cancelled')
+        self.assertEqual(saved['disposition'], 'cancelled')

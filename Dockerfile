@@ -12,6 +12,7 @@ COPY --chown=1000:1000 deletion.py /app/deletion.py
 COPY --chown=1000:1000 orphans.py /app/orphans.py
 COPY --chown=1000:1000 records.py /app/records.py
 COPY --chown=1000:1000 media_backup*.py /app/
+COPY --chown=1000:1000 maintenance_cancel.py /app/maintenance_cancel.py
 COPY --chown=1000:1000 maintenance.py /app/maintenance.py
 COPY --chown=1000:1000 torrent_guard_array.py /app/torrent_guard_array.py
 COPY --chown=1000:1000 snapraid_guarded.py /app/snapraid_guarded.py

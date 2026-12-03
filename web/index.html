@@ -35,7 +35,11 @@
       <section class="panel snapraid-panel" aria-labelledby="snapraid-title">
         <div class="section-head"><h2 id="snapraid-title">SnapRAID results &amp; drive health</h2>
           <span id="snapraid-state" role="status">Waiting for OMV</span></div>
-        <p id="snapraid-observed" class="note">Cached scheduled observations · read-only status</p>
+        <div class="maintenance-controls">
+          <button id="cancel-maintenance" type="button" hidden>Cancel Maintenance</button>
+          <p id="cancel-maintenance-status" class="note" role="status"></p>
+        </div>
+        <p id="snapraid-observed" class="note">Cached scheduled observations</p>
         <dl id="snapraid-metrics" class="backup-metrics"></dl>
         <p id="snapraid-smart" class="note"></p>
         <div id="snapraid-drives" class="snapraid-drives"></div>
@@ -184,5 +188,16 @@
       </footer>
       <p class="note settings" id="settings"></p>
     </main>
+    <dialog id="cancel-maintenance-dialog" aria-labelledby="cancel-maintenance-title">
+      <h2 id="cancel-maintenance-title">Cancel Maintenance?</h2>
+      <p>Cancel this session without running its remaining jobs. Completed results stay recorded; unfinished work is marked cancelled.</p>
+      <p>OMV will verify worker absence and production array health before restoring the original application states and restart policies. Media Manager resumes only after the 60-second startup grace. If checks fail, the hold remains active.</p>
+      <p>Scrub and backup obligations keep their normal eligible schedules. This request waits for OMV's next coordinator tick; a disabled schedule must be resumed or cancellation run directly on OMV.</p>
+      <label><input id="cancel-maintenance-confirm" type="checkbox"> I have verified that no SnapRAID, guarded maintenance or USB backup worker is running.</label>
+      <div class="dialog-actions">
+        <button id="keep-maintenance" type="button" autofocus>Keep Maintenance</button>
+        <button id="confirm-cancel-maintenance" type="button" disabled>Cancel Maintenance</button>
+      </div>
+    </dialog>
   </body>
 </html>

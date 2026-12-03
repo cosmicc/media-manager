@@ -127,10 +127,32 @@ function backupDuration(seconds) {
   if (seconds >= 60) return `${Math.floor(seconds/60)}m ${Math.floor(seconds%60)}s`;
   return `${Math.floor(seconds)}s`;
 }
+let cancellationRevision = null;
+let cancellationSubmitting = false;
+let queuedCancellationRevision = null;
+function renderMaintenanceControl(maintenance) {
+  const control = maintenance?.snapraid?.control;
+  const button = $("cancel-maintenance");
+  button.hidden = !maintenance?.active || !control?.eligible;
+  button.disabled = cancellationSubmitting;
+  const status = $("cancel-maintenance-status");
+  if (control?.phase === "complete") {
+    status.textContent = "Session cancelled. Original application states are restored; remaining jobs were not run.";
+    queuedCancellationRevision = null;
+  }
+  else if (maintenance?.active && control?.result === "refused") status.textContent = "Cancellation refused by OMV. The hold remains active; review workers and array health before trying again.";
+  else if (["checking", "restoring"].includes(control?.phase)) status.textContent = "Cancellation is in progress. The hold remains until health checks and application startup verification complete.";
+  else if (maintenance?.active && control?.revision === queuedCancellationRevision) status.textContent = "Cancellation queued; awaiting OMV safety checks.";
+  else {
+    status.textContent = queuedCancellationRevision ? "Maintenance changed; the previous request no longer applies." : "";
+    queuedCancellationRevision = null;
+  }
+}
 // SnapRAID fields are cached on OMV and validated by the restricted host agent.
 // No refresh or rendering path issues hardware queries or maintenance commands.
 function renderSnapraid(maintenance, now) {
   const data = maintenance?.snapraid;
+  renderMaintenanceControl(maintenance);
   const metrics = $("snapraid-metrics"), drives = $("snapraid-drives");
   metrics.replaceChildren(); drives.replaceChildren();
   $("snapraid-state").className = "note";
@@ -144,10 +166,13 @@ function renderSnapraid(maintenance, now) {
   const running = Object.entries(data.current_jobs || {}).find(([, phase]) => phase === "running");
   $("snapraid-state").textContent = stale ? "Last-known status · stale" : running ? `Running ${running[0]}` : "Last scheduled observations";
   $("snapraid-state").className = stale ? "warn" : "note";
-  if (data.failure_reason) {
+  if (data.failure_reason && data.control?.phase !== "complete") {
     $("snapraid-state").textContent = "Maintenance held: " + data.failure_reason;
     $("snapraid-state").className = "warn";
   }
+  if (data.control?.phase === "complete") $("snapraid-state").textContent = "Maintenance cancelled · applications restored";
+  else if (maintenance?.active && data.control?.result === "refused") $("snapraid-state").textContent = "Cancellation held · review safety checks";
+  else if (["checking", "restoring"].includes(data.control?.phase)) $("snapraid-state").textContent = "Cancelling maintenance · safety checks and restoration in progress";
   $("snapraid-observed").replaceChildren(document.createTextNode("Status published "), stamp(data.updated_at),
     document.createTextNode(" · historical results and samples retain their own observation times."));
   function metric(label, value, at) {
@@ -162,10 +187,11 @@ function renderSnapraid(maintenance, now) {
   }
   for (const job of ["sync", "scrub"]) {
     const result = data.jobs?.[job];
-    metric(`Last SnapRAID ${job}`, result ? `${result.status === "complete" ? "Successful" : "Failed"} · ${backupDuration(result.seconds)}` : "No recorded result", result?.at);
+    metric(`Last SnapRAID ${job}`, result ? `${result.status === "complete" ? "Successful" : result.status === "cancelled" ? "Cancelled" : "Failed"} · ${backupDuration(result.seconds)}` : "No recorded result", result?.at);
   }
   if (Number.isFinite(data.coverage?.unscrubbed_percent))
     metric("Array still unscrubbed", `${data.coverage.unscrubbed_percent}%`, data.coverage.at);
+  if (data.last_cancellation) metric("Last cancelled session", data.last_cancellation.date, data.last_cancellation.at);
   const counts = data.scan?.counts;
   const scanRows = counts ? Object.entries(counts).filter(([key, value]) => key !== "equal" && Number.isFinite(value) && value > 0) : [];
   const scan = metric("Last pre-sync scan", counts ? "No changes recorded" : "Unavailable", data.scan?.at);
@@ -855,6 +881,47 @@ for (const [id, destination] of [
     renderRecentDownloads(current?.history);
   });
 }
+$("cancel-maintenance").addEventListener("click", () => {
+  cancellationRevision = current?.maintenance?.snapraid?.control?.revision;
+  if (!cancellationRevision) return;
+  $("cancel-maintenance-confirm").checked = false;
+  $("confirm-cancel-maintenance").disabled = true;
+  $("cancel-maintenance-dialog").showModal();
+  $("keep-maintenance").focus();
+});
+$("keep-maintenance").addEventListener("click", () => $("cancel-maintenance-dialog").close());
+$("cancel-maintenance-confirm").addEventListener("change", () => {
+  $("confirm-cancel-maintenance").disabled = !$("cancel-maintenance-confirm").checked;
+});
+$("confirm-cancel-maintenance").addEventListener("click", async () => {
+  if (!$("cancel-maintenance-confirm").checked || cancellationSubmitting) return;
+  cancellationSubmitting = true;
+  $("cancel-maintenance-dialog").close();
+  $("cancel-maintenance").disabled = true;
+  try {
+    const response = await fetch("/api/maintenance/cancel", {
+      method: "POST", redirect: "error", credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-CSRF-Token": current?.csrf_token || ""},
+      body: JSON.stringify({revision: cancellationRevision, confirm_jobs_stopped: true}),
+    });
+    if (response.status !== 202) {
+      const text = (response.headers.get("Content-Type") || "").startsWith("text/plain")
+        ? (await response.text()).slice(0, 500) : "Cancellation submission is unconfirmed; refresh status before retrying.";
+      throw new Error(text);
+    }
+    let acknowledgement;
+    try { acknowledgement = await response.json(); } catch { acknowledgement = null; }
+    if (!/^[0-9a-f]{32}$/.test(acknowledgement?.request_id || ""))
+      throw new Error("Cancellation submission is unconfirmed; refresh status before retrying.");
+    queuedCancellationRevision = cancellationRevision;
+    $("cancel-maintenance-status").textContent = "Cancellation queued. OMV will check workers and production health on its next coordinator tick. The hold remains active until restoration is confirmed.";
+  } catch (error) {
+    $("cancel-maintenance-status").textContent = error.message || "Cancellation submission is unconfirmed; refresh status before trying again.";
+  } finally {
+    cancellationSubmitting = false;
+    $("cancel-maintenance").disabled = false;
+  }
+});
 $("refresh").addEventListener("click", refresh);
 for (const [id, destination] of [
   ["issues-first", () => 0], ["issues-backward", () => issuesPage - 1],

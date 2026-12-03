@@ -767,3 +767,9 @@ footer {
   font-size: 11px; font-weight: 700; line-height: 1;
 }
 .live-stale-indicator:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+.maintenance-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; }
+.maintenance-controls .note { margin: 0; }
+#cancel-maintenance-dialog label { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0; }
+
+#cancel-maintenance-dialog { box-sizing: border-box; max-height: calc(100dvh - 32px); overflow: auto; }

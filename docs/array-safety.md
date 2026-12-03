@@ -191,3 +191,13 @@ overlap a USB transfer. Direct raw SnapRAID commands still require operator
 coordination. Uninstall removes exact bundled commands but preserves registration,
 archived originals, array locks and SMART history; original legacy scripts that
 were not migrated remain untouched.
+
+## Cancellation health checks (v4.7)
+
+Cancellation retains native/array/backup exclusion through restoration.
+`check_smart_health` may receive the trusted in-process `Workflow.preflight`
+callback and inherited descriptors: it executes the same pre/post mount gates,
+physical device checks and SMART history rules without recursively locking the
+standalone wrapper. The default standalone preflight behavior is unchanged.
+Only fresh complete healthy production observations permit cancellation restoration;
+parity needing a later sync alone is not a production drive-health failure.

@@ -331,17 +331,17 @@ def validate_array_status(data: dict) -> dict:
         if not isinstance(value, dict) or set(value) - set(allowed):
             raise ValueError("Invalid array status fields")
 
-    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule", "failure_reason"))
+    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule", "failure_reason", "control", "last_cancellation"))
     if not number(data.get("updated_at")):
         raise ValueError("Invalid array status timestamp")
     fields(data.get("jobs", {}), ("sync", "scrub"))
     for result in data.get("jobs", {}).values():
         fields(result, ("status", "at", "seconds"))
-        if (result.get("status") not in ("complete", "failed") or not number(result.get("at"))
+        if (result.get("status") not in ("complete", "failed", "cancelled") or not number(result.get("at"))
                 or result.get("seconds") is not None and not number(result["seconds"])):
             raise ValueError("Invalid array job result")
     fields(data.get("current_jobs", {}), ("sync", "scrub"))
-    if any(phase not in ("pending", "running", "complete", "failed")
+    if any(phase not in ("pending", "running", "complete", "failed", "cancelled")
            for phase in data.get("current_jobs", {}).values()):
         raise ValueError("Invalid array job phase")
     if "coverage" in data:
@@ -371,6 +371,15 @@ def validate_array_status(data: dict) -> dict:
                 raise ValueError("Invalid array drive status")
     if "schedule" in data:
         validate_schedule_status(data["schedule"])
+    if 'control' in data:
+        from maintenance_cancel import validate_control
+        validate_control(data['control'])
+    if 'last_cancellation' in data:
+        value = data['last_cancellation']
+        fields(value, ('date', 'at'))
+        if (not isinstance(value.get('date'), str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value['date'])
+                or not number(value.get('at'))):
+            raise ValueError('Invalid cancellation summary')
     if "failure_reason" in data:
         reason = data["failure_reason"]
         if not isinstance(reason, str) or len(reason) > 600 or not reason.isprintable() or "/" in reason or "\\" in reason:
@@ -391,6 +400,11 @@ def array_snapshot(state: dict) -> dict:
     failure = state.get("job_failure", {})
     if state.get("active") and isinstance(failure, dict) and failure.get("reason"):
         result["failure_reason"] = re.sub(r"/[^\s]*", "[local path]", failure["reason"])[:600]
+    from maintenance_cancel import control_status
+    if state.get('role') == 'omv':
+        result['control'] = control_status(state)
+    if state.get('last_cancellation'):
+        result['last_cancellation'] = state['last_cancellation']
     result["updated_at"] = time.time()
     if "schedule_status" in state:
         result["schedule"] = state["schedule_status"]
@@ -398,10 +412,10 @@ def array_snapshot(state: dict) -> dict:
     result["current_jobs"] = {job: phase for job, phase in state.get("jobs", {}).items()
                               if job in ("sync", "scrub") and not state.get("backup_only")}
     for job, phase in result["current_jobs"].items():
-        if phase in ("complete", "failed"):
+        if phase in ("complete", "failed", "cancelled"):
             # A result belongs to this session, even when its phase matches yesterday.
             at = state.setdefault("array_result_at", {}).setdefault(job, time.time())
-            seconds = state.get("job_observed_seconds", {}).get(job)
+            seconds = None if phase == "cancelled" else state.get("job_observed_seconds", {}).get(job)
             if seconds is None and phase == "complete":
                 seconds = state.get("job_elapsed_seconds", {}).get(job)
             jobs[job] = {"status": phase, "at": at, "seconds": seconds}
@@ -498,9 +512,20 @@ class Coordinator:
                 or not isinstance(self.state.get("detail"), str)
                 or (self.state.get("role") != "docker" and "sync" not in self.state["jobs"])
                 or not set(self.state["jobs"]).issubset(set(JOBS) | {"media_backup"})
-                or any(phase not in ("pending", "running", "complete", "failed")
+                or any(phase not in ("pending", "running", "complete", "failed", "cancelled")
                        for phase in self.state["jobs"].values())):
             raise ValueError("Invalid maintenance journal; preserve it for operator recovery")
+        if self.state and (
+                self.state.get('disposition') == 'cancelled' and (
+                    self.state['active'] or not isinstance(self.state.get('cancellation'), dict)
+                    or self.state['cancellation'].get('phase') != 'complete')
+                or 'cancelled' in self.state['jobs'].values() and not self.state.get('cancellation')):
+            raise ValueError('Invalid cancellation journal; preserve it for operator recovery')
+        if self.state and 'cancellation' in self.state:
+            intent = self.state['cancellation']
+            if (not isinstance(intent, dict) or intent.get('phase') not in ('checking', 'restoring', 'complete')
+                    or (intent['phase'] == 'complete') == self.state['active']):
+                raise ValueError('Cancellation phase conflicts with active maintenance state')
 
     def save(self) -> None:
         """Save private recovery intent before publishing browser-readable status."""
@@ -539,6 +564,8 @@ class Coordinator:
 
     def prepare(self, now: datetime, session: str | None = None) -> None:
         """Record original identities, running state and restart policies first."""
+        from maintenance_cancel import archive_session
+        archive_session(self)
         containers = {}
         for name in self.container_names:
             row = self.inspect(name)
@@ -664,8 +691,16 @@ class Coordinator:
                 raise MaintenanceError("Could not restore original running state: " + name)
         self.wait_for_startup(restarted=restarted)
         self.state.pop('restoring', None)
-        self.state.update(active=False, detail="Maintenance complete; original container states restored")
+        if self.state.get('cancellation'):
+            self.state['cancellation']['phase'] = 'complete'
+            self.state['disposition'] = 'cancelled'
+            self.state.update(active=False, detail='Maintenance cancelled; original container states restored')
+        else:
+            self.state.update(active=False, detail="Maintenance complete; original container states restored")
         self.save()
+        if self.state.get('disposition') == 'cancelled':
+            from maintenance_cancel import archive_session
+            archive_session(self)
 
     def wait_for_startup(self, *, restarted: bool = False) -> None:
         """Keep Guard suspended for a full minute after the last app starts.
@@ -737,6 +772,7 @@ class Coordinator:
         if not self.state or not self.state["active"]:
             if (now.hour * 60 + now.minute < MAINTENANCE_START_MINUTE
                     or now.hour * 60 + now.minute >= SESSION_START_CUTOFF_MINUTE
+                    or self.state and self.state.get("cancel_resume_date", "") > now.date().isoformat()
                     or self.state and (self.state.get("last_daily_date") if self.state.get("backup_only") else self.state["date"]) == now.date().isoformat()):
                 return
             self.prepare(now)
@@ -1377,6 +1413,8 @@ class RemoteCoordinator(Coordinator):
         """Reset only failed phases or health review after the CLI's explicit confirmation."""
         if not self.state or not self.state["active"]:
             raise MaintenanceError("No active maintenance to retry")
+        if self.state.get('cancellation') or self.state.get('disposition') == 'cancelled':
+            raise MaintenanceError('Cancellation cannot be retried as maintenance work')
         if self.state['jobs'].get('media_backup') == 'running':
             raise MaintenanceError('Use backup-cancel and backup-recover; generic retry cannot reopen a USB worker')
         for job, phase in self.state["jobs"].items():
@@ -1405,13 +1443,16 @@ class RemoteCoordinator(Coordinator):
         config = self.connection
         session = self.state["session"]
         command = ssh_command(config, action + " " + session)
+        from media_backup_common import ACTIVE_LOCK_FDS
         try:
             result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=30 if action.startswith("array_status:") else 360)
+                                    stderr=subprocess.PIPE, timeout=30 if action.startswith("array_status:") else 360,
+                                    **({'pass_fds': tuple(ACTIVE_LOCK_FDS)} if ACTIVE_LOCK_FDS else {}))
             data = json.loads(result.stdout)
             if (not isinstance(data, dict) or data.get("session") != session
                     or type(data.get("active")) is not bool or data.get("ok") is not True
-                    or (action != "status" and not action.startswith(("backup_status:", "array_status:")) and data["active"] != (action != "finish"))):
+                    or (action == "cancel_finish" and data.get("cancelled") is not True)
+                    or (action not in ("status", "cancel_request") and not action.startswith(("backup_status:", "array_status:")) and data["active"] != (action not in ("finish", "cancel_finish")))):
                 raise ValueError("invalid agent acknowledgement")
             return data
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -1419,6 +1460,12 @@ class RemoteCoordinator(Coordinator):
 
     def prepare(self, now: datetime) -> None:
         """Persist OMV session before asking the Docker host to stop containers."""
+        from maintenance_cancel import archive_session
+        archive_session(self)
+        previous_cancellation = (self.state or {}).get('last_cancellation')
+        cancel_resume_date = (self.state or {}).get('cancel_resume_date')
+        deferred_verification = dict((self.state or {}).get('verification_deferred', {}))
+        combined_verification = dict((self.state or {}).get('deferred_combined_verification', {}))
         policy = (self.state or {}).get("scrub_policy", {"active": False})
         if (not isinstance(policy, dict) or type(policy.get("active")) is not bool
                 or type(policy.get("stalled_runs", 0)) is not int or policy.get("stalled_runs", 0) < 0):
@@ -1435,9 +1482,10 @@ class RemoteCoordinator(Coordinator):
         verification_history = dict((self.state or {}).get('verification_history', {}))
         verification_plans = {slot: dict(plan) for slot, plan in (self.state or {}).get('verification_plans', {}).items()}
         from media_backup_verification import validate_plan
+        from maintenance_cancel import verification_due
         for slot, plan in verification_plans.items():
             validate_plan(plan)
-            if plan['status'] == 'pending' and plan['due_date'] < now.date().isoformat():
+            if plan['status'] == 'pending' and verification_due(plan, deferred_verification) < now.date().isoformat():
                 plan['status'] = 'missed'
                 verification_history[slot] = 'missed'
                 LOG.warning('Monthly USB verification missed for %s after backup %s; no late automatic execution', slot, plan['source_backup_slot'])
@@ -1463,10 +1511,16 @@ class RemoteCoordinator(Coordinator):
                       "diff_max_changed_percent": self.diff_percent,
                       "started_at": time.time(), "backup_history": backup_history,
                       "verification_history": dict(sorted(verification_history.items())[-36:]),
-                      "verification_plans": dict(sorted(verification_plans.items())[-36:]),
+                      "verification_plans": {**dict(sorted(verification_plans.items())[-36:]),
+                          **{slot: plan for slot, plan in verification_plans.items()
+                             if plan["status"] not in ("complete", "missed")}},
                       "operation": "backup",
                       "media_backup_config": self.backup_settings.copy(),
-                      "snapraid_status": snapraid_status}
+                      "snapraid_status": snapraid_status,
+                      "verification_deferred": deferred_verification,
+                      "deferred_combined_verification": combined_verification,
+                      **({'last_cancellation': previous_cancellation} if previous_cancellation else {}),
+                      **({'cancel_resume_date': cancel_resume_date} if cancel_resume_date else {})}
         if now.weekday() == SCRUB_WEEKDAY:
             self.state["jobs"]["scrub"] = "pending"
         if self.backup_settings['enabled']:
@@ -1482,6 +1536,10 @@ class RemoteCoordinator(Coordinator):
                     backup_history[slot] = 'pending'
                     from media_backup_control import monthly_plan
                     verification = monthly_plan(self.backup_settings, now, self.state['verification_history'])
+                    if (verification is None and combined_verification
+                            and self.backup_settings['monthly_verification']['enabled']
+                            and self.backup_settings['monthly_verification']['weekday'] == 'after_backup'):
+                        verification = dict(combined_verification[min(combined_verification)])
                     if verification:
                         self.state['monthly_verification'] = verification
                         self.state['verification_history'][verification['slot']] = 'pending'
@@ -1492,7 +1550,7 @@ class RemoteCoordinator(Coordinator):
                         if candidate:
                             self.state['verification_candidate'] = candidate
             due = [dict(plan) for plan in self.state['verification_plans'].values()
-                   if plan['status'] == 'pending' and plan['due_date'] == now.date().isoformat()]
+                   if plan['status'] == 'pending' and verification_due(plan, deferred_verification) == now.date().isoformat()]
             if (self.backup_settings['monthly_verification']['enabled']
                     and self.backup_settings['monthly_verification']['weekday'] == 'monday' and due):
                 if len(due) != 1 or 'media_backup' in self.state['jobs']:
@@ -1729,6 +1787,9 @@ class RemoteCoordinator(Coordinator):
             status = (report.get('monthly_verification') or {}).get('status', 'failed')
             verification.update(status=status, finished_at=time.time())
             self.state['verification_history'][verification['slot']] = status
+            if status == 'complete':
+                self.state.get('verification_deferred', {}).pop(verification['slot'], None)
+                self.state.get('deferred_combined_verification', {}).pop(verification['slot'], None)
             if verification.get('manifest_id'):
                 self.state['verification_plans'][verification['slot']] = dict(verification)
         elif report['status'] == 'complete' and self.state.get('verification_candidate'):
@@ -1745,6 +1806,8 @@ class RemoteCoordinator(Coordinator):
 
     def restore(self) -> None:
         """Finish idempotently after every scheduled OMV job succeeds."""
+        if self.state.get('cancellation'):
+            raise MaintenanceError('Cancellation must finish through its dedicated restoration transaction')
         from contextlib import ExitStack
         from media_backup_control import backup_lock, array_job_lock
         with ExitStack() as locks:
@@ -1782,6 +1845,19 @@ class RemoteCoordinator(Coordinator):
         self.status_snapshot = None  # Cached evidence belongs only to this invocation.
         self._guarded_observations = {}
         try:
+            from maintenance_cancel import cancel_session, poll_request, archive_session
+            if self.state and self.state.get('cancellation') and self.state.get('active'):
+                if self.state['cancellation'].get('blocked'):
+                    poll_request(self)  # Only a new confirmed request may reopen failed checks.
+                    return
+                cancel_session(self, now=now, resume=True)
+                return
+            if self.state and self.state.get('disposition') == 'cancelled':
+                archive_session(self)
+                from maintenance_cancel import notify_cancelled
+                notify_cancelled(self)
+            if self.state and self.state.get('active') and poll_request(self):
+                return
             if self.state and all(phase == "complete" for phase in self.state["jobs"].values()):
                 if self.state["active"]:
                     self.plan_scrub()
@@ -1802,7 +1878,12 @@ class RemoteCoordinator(Coordinator):
                 # A failure may invalidate the earlier healthy report. Never
                 # reuse pre-job or pre-restoration status in a failure alert.
                 self.status_snapshot = None
-                self.notify_failure(exc)
+                if self.state.get('cancellation'):
+                    self.notify('cancellation_hold:' + self.state['cancellation']['phase'],
+                                'Maintenance cancellation held',
+                                'Cancellation checks or restoration are incomplete. Original recovery state is retained; inspect OMV. No remaining maintenance jobs will run.')
+                else:
+                    self.notify_failure(exc)
             raise
         finally:
             self.close_guarded_workflow()
@@ -1864,7 +1945,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
         except (ValueError, TypeError, KeyError) as exc:
             raise MaintenanceError('Invalid backup status payload') from exc
         words[0] = 'backup_status'
-    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "array_status", "hold", "failed", "finish", "status")
+    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "array_status", "hold", "failed", "finish", "status", "cancel_finish", "cancel_request")
             or not re.fullmatch(r"[0-9a-f]{32}", words[1])):
         raise MaintenanceError("Invalid restricted maintenance request")
     action, session = words
@@ -1881,6 +1962,10 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             return {"ok": True, "session": session, "active": bool(agent.state and agent.state["active"])}
         if action == "begin" and (not agent.state or not agent.state["active"] and agent.state.get("session") != session):
             agent.prepare(datetime.now(ZONE), session=session)
+        if action == 'cancel_request' and (not agent.state or agent.state.get('session') != session):
+            # Read-only discovery must also work before begin was acknowledged.
+            # Never read or relay a request for another private agent session.
+            return {'ok': True, 'session': session, 'active': bool(agent.state and agent.state['active'])}
         if not agent.state or agent.state.get("session") != session or agent.state.get("role") != "docker":
             raise MaintenanceError("Maintenance session mismatch; preserve both hosts' recovery state")
         if action == 'array_status':
@@ -1895,6 +1980,25 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             progress['restoration_confirmed'] = not agent.state['active']
             agent.state['media_backup'] = progress
             agent.save()
+        elif action == 'cancel_request':
+            from maintenance_cancel import read_request, REQUEST_NAME
+            try:
+                request = read_request(status_file.parent / REQUEST_NAME)
+            except (OSError, ValueError, TypeError):
+                request = None  # Untrusted queue damage cannot control normal job authorization.
+            control = agent.state.get('snapraid', {}).get('control', {})
+            if request and request['revision'] == control.get('revision') and control.get('eligible'):
+                return {'ok': True, 'session': session, 'active': agent.state['active'], 'cancel_request': request}
+        elif action == 'cancel_finish':
+            if agent.state.get('disposition') != 'cancelled':
+                agent.state['cancellation'] = {'phase': 'restoring'}
+                agent.state['active'] = True
+                agent.save()
+                agent.restore()
+            else:
+                agent.save()
+                from maintenance_cancel import archive_session
+                archive_session(agent)
         elif action == "finish":
             if agent.state["active"]:
                 agent.restore()
@@ -1915,6 +2019,8 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             agent.state["detail"] = detail
             agent.save()
         result = {"ok": True, "session": session, "active": agent.state["active"]}
+        if action == "cancel_finish":
+            result["cancelled"] = agent.state.get("disposition") == "cancelled"
         if action == "status":
             states = {}
             for name in agent.state["containers"]:
@@ -1947,7 +2053,7 @@ def main() -> int:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)
             return 1
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tick", "status", "retry", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
+    parser.add_argument("command", choices=("tick", "status", "retry", "cancel", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
         "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
         "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
@@ -2028,6 +2134,7 @@ def main() -> int:
             return 0
         try:
             coordinator = RemoteCoordinator(args.state_dir, root_config(args.config))
+            coordinator.journal_fd = lock.fileno()
         except (MaintenanceError, OSError, ValueError) as exc:
             print("Cannot read maintenance journal; no jobs or restores attempted: " + str(exc), file=sys.stderr)
             return 1
@@ -2088,6 +2195,12 @@ def main() -> int:
                         elif args.command == 'backup-acknowledge':
                             with backup_lock():
                                 acknowledge_baseline(coordinator.backup_settings)
+            elif args.command == 'cancel':
+                if not args.confirm_jobs_stopped:
+                    parser.error('cancel requires --confirm-jobs-stopped after verifying actual host workers')
+                from maintenance_cancel import cancel_session
+                cancel_session(coordinator)
+                print('Maintenance cancelled; original application states restored')
             elif args.command == "retry":
                 if not args.confirm_jobs_stopped:
                     parser.error("retry requires --confirm-jobs-stopped after checking actual host processes")
@@ -2095,15 +2208,19 @@ def main() -> int:
             else:
                 coordinator.tick()
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
-            failure = (coordinator.state or {}).get('job_failure', {})
-            reason = failure.get('reason') or str(exc)[:800]
+            failure = (coordinator.state or {}).get('job_failure', {}) if (coordinator.state or {}).get('active') else {}
+            cancelling = bool(coordinator.state and coordinator.state.get('cancellation'))
+            reason = str(exc)[:800] if cancelling or args.command == 'cancel' else failure.get('reason') or str(exc)[:800]
             detail = "Maintenance held: " + reason
             repeated = bool(coordinator.state and coordinator.state.get('detail') == detail)
             if coordinator.state and coordinator.state.get("active"):
                 coordinator.state["detail"] = detail
                 try:
                     coordinator.save()
-                    coordinator.remote("failed")
+                    if not cancelling:
+                        coordinator.remote("failed")
+                    else:
+                        coordinator.publish_array()
                 except (MaintenanceError, OSError, ValueError) as save_error:
                     print("Cannot publish maintenance hold: " + str(save_error), file=sys.stderr)
             if not repeated:

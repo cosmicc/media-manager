@@ -449,3 +449,12 @@ change the true requirement, so the UI explicitly labels this an estimate. It
 does not change copying, deletion, eviction or reserve policy. No new disk scan
 runs from HTTP/status publication or after standby. Older saved reports do not
 gain invented values; the estimate appears after a new backup with omissions.
+
+## Whole-session cancellation (v4.7)
+
+`media-maintenance cancel --confirm-jobs-stopped` closes an idle failed/paused
+maintenance session; it does not signal a live or thermally paused USB worker.
+Unfinished backups/verification remain cancelled, with future eligible obligations
+and immutable saved inventories retained. It does not wake, unmount or power down
+USB; inspect any interrupted USB power cleanup separately. See
+[maintenance cancellation](maintenance-cancellation.md).
