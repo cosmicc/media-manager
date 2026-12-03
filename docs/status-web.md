@@ -205,7 +205,9 @@ malicious strings as text, desktop/mobile overflow and clean browser console.
 The navy/cyan backup panel reads the existing host marker's bounded `media_backup`
 payload. OMV publishes sanitized observations through the restricted agent; the
 agent checks container identity and adds observed running states. Marker reads
-remain cached/read-only; no browser route starts SMART, transfers or maintenance.
+remain cached/read-only; no browser route starts SMART, transfers or maintenance
+jobs. The confirmed cancellation route described below only queues intent for
+OMV to validate; HTTP cannot restore applications directly.
 Only fixed fields, numeric measurements and filename basenames cross the boundary;
 full paths, serials, kernel diagnostics, keys and arbitrary exception text stay
 private. The marker limit is 64 KiB; public backup payload is capped at 48 KiB.
@@ -511,3 +513,20 @@ this field. Show it as text in the existing SnapRAID status line, using the
 approved warning tint. Clear it when no active job failure remains; refreshing
 must only read cached status. Exact local diagnostics and actual log destinations
 remain in the private coordinator audit/journal and administrator alerts.
+
+## Maintenance cancellation controls (v4.7)
+
+The existing restricted array payload adds a bounded `control` object with an
+opaque revision, eligibility, phase and request disposition, plus a fixed
+`last_cancellation` date/timestamp. Sync/scrub phases/results may be `cancelled`;
+never render them as Successful. HTTP GET still reads cached status only.
+
+POST `/api/maintenance/cancel` requires the actual peer allowlist, exact configured
+origin/Host, per-process CSRF token, JSON of at most 1 KiB, explicit worker-stop
+confirmation and the current public revision. It writes one bounded nofollow
+spool entry beside STATE_DB under a server mutex; no probes, SSH or Docker actions
+occur in HTTP. Root treats the spool as untrusted and only relays fixed identifiers
+for its current session. OMV owns worker/array checks and cancellation recovery.
+Preserve dialog initial Keep Maintenance focus, Escape/dismissal, disabled submit
+until confirmation, uncertain transport feedback, textContent rendering and the
+approved palette. See [cancellation](maintenance-cancellation.md).

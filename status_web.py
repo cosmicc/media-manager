@@ -1,9 +1,10 @@
-"""Restricted status HTTP server with archival and visible-viewer demand.
+"""Restricted status HTTP server with bounded action queues and viewer demand.
 
 Nginx provides TLS and authentication. A source-address allowlist restricts the
 backend independently of forwarded headers. HTTP handlers only serve packaged
 assets, cached observations and current bookkeeping. POST routes queue archive
-requests or renew a bounded viewer lease; handlers never query devices or run jobs.
+or session-cancellation requests or renew a bounded viewer lease; handlers never
+query devices, run jobs or restore applications directly.
 """
 from __future__ import annotations
 
@@ -336,6 +337,7 @@ class StatusServer(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(8)
         self.state_db = state_db
         self.csrf_token = secrets.token_urlsafe(32)
+        self.cancel_queue_lock = threading.Lock()
         self.usb_viewers = UsbViewers(state_db)
         self.media_array_space = MediaArraySpaceCache(state_db)
         self.public_origin = canonical_origin(public_origin, allow_root_path=True) if public_origin else None
@@ -372,7 +374,7 @@ class StatusServer(ThreadingHTTPServer):
 
 
 class StatusHandler(BaseHTTPRequestHandler):
-    """Serve fixed status routes and protected archival/viewer-demand actions."""
+    """Serve fixed status routes and protected maintenance/archive/viewer actions."""
 
     server_version = "media-manager"
     sys_version = ""
@@ -485,14 +487,14 @@ class StatusHandler(BaseHTTPRequestHandler):
             self.respond(404, "text/plain; charset=utf-8", b"Not found\n")
 
     def do_POST(self) -> None:
-        """Queue archival or renew UI demand after source/origin/token checks."""
+        """Queue confirmed actions or renew UI demand after source/origin/token checks."""
         from records import enqueue
 
         address = ipaddress.ip_address(self.client_address[0])
         if not any(address in network for network in self.server.allowed_clients):
             self.respond(403, "text/plain", b"Proxy address not allowed\n")
             return
-        if self.path not in ("/api/forget", "/api/usb-viewing"):
+        if self.path not in ("/api/forget", "/api/usb-viewing", "/api/maintenance/cancel"):
             self.respond(404, "text/plain", b"Not found\n")
             return
         try:
@@ -505,12 +507,14 @@ class StatusHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             origin_allowed = False
         if not origin_allowed:
-            label = 'USB monitor' if self.path == '/api/usb-viewing' else 'Archive'
+            label = ('USB monitor' if self.path == '/api/usb-viewing' else
+                     'Maintenance' if self.path == '/api/maintenance/cancel' else 'Archive')
             self.respond(403, "text/plain", (label + " origin mismatch. Preserve the original Host at Nginx or set STATUS_PUBLIC_ORIGIN to this page's origin and recreate the container. Forwarded headers are not trusted.\n").encode())
             return
         token = self.headers.get("X-CSRF-Token", "")
         if not token.isascii() or not secrets.compare_digest(token, self.server.csrf_token):
-            label = 'USB monitor' if self.path == '/api/usb-viewing' else 'Archive'
+            label = ('USB monitor' if self.path == '/api/usb-viewing' else
+                     'Maintenance' if self.path == '/api/maintenance/cancel' else 'Archive')
             self.respond(403, "text/plain", (label + " action token expired or invalid; refresh the page and try again.\n").encode())
             return
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -524,6 +528,21 @@ class StatusHandler(BaseHTTPRequestHandler):
             if not 0 < size <= 1024:
                 raise ValueError("Invalid request size")
             payload = json.loads(self.rfile.read(size))
+            if self.path == '/api/maintenance/cancel':
+                if (not isinstance(payload, dict) or set(payload) != {'revision', 'confirm_jobs_stopped'}
+                        or payload['confirm_jobs_stopped'] is not True
+                        or not isinstance(payload['revision'], str)
+                        or not re.fullmatch(r'[0-9a-f]{64}', payload['revision'])):
+                    raise ValueError('Explicit worker-stop confirmation and current revision are required')
+                if self.server.state_db is None:
+                    self.respond(503, 'text/plain', b'Maintenance request queue unavailable\n')
+                    return
+                from maintenance_cancel import enqueue
+                with self.server.cancel_queue_lock:
+                    request_id = enqueue(self.server.state_db, payload['revision'])
+                self.respond(202, 'application/json', json.dumps({'request_id': request_id,
+                    'message': 'Cancellation queued. OMV must verify worker absence and production health before restoration.'}).encode())
+                return
             if self.path == '/api/usb-viewing':
                 if (not isinstance(payload, dict) or set(payload) != {'viewer', 'visible'}
                         or not isinstance(payload['viewer'], str)
@@ -549,6 +568,7 @@ class StatusHandler(BaseHTTPRequestHandler):
             return
         except (OSError, sqlite3.Error):
             message = (b'USB viewer heartbeat unavailable; retrying automatically\n' if self.path == '/api/usb-viewing'
+                       else b'Cancellation submission is unconfirmed; refresh status before retrying.\n' if self.path == '/api/maintenance/cancel'
                        else b"Bookkeeping queue unavailable; try again after polling recovers\n")
             self.respond(503, "text/plain", message)
             return

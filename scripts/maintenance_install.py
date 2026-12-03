@@ -40,6 +40,8 @@ ARRAY_SOURCE = SOURCE.with_name("torrent_guard_array.py")
 GUARDED_HELPER = "/usr/local/sbin/snapraid_guarded.py"
 GUARDED_SOURCE = SOURCE.with_name("snapraid_guarded.py")
 
+CANCEL_HELPER = "/usr/local/sbin/maintenance_cancel.py"
+
 BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power", "media_backup_verification")
 
 
@@ -190,6 +192,7 @@ class Installer:
             raise InstallError("Use the master installer to migrate the legacy maintenance command")
         if self.existing(self.paths.path(HELPER)):
             self.file(self.paths.path(HELPER), SOURCE.read_bytes(), 0o755)
+        self.file(self.paths.path(CANCEL_HELPER), SOURCE.with_name("maintenance_cancel.py").read_bytes(), 0o644)
         self.file(self.paths.path(GUARDED_HELPER), GUARDED_SOURCE.read_bytes(), 0o644)
         self.file(self.paths.path(ARRAY_HELPER), ARRAY_SOURCE.read_bytes(), 0o644)
         for name in BACKUP_MODULES:

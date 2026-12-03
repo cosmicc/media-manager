@@ -24,7 +24,7 @@ from snapraid_guarded import GuardedError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_install import install_guarded_workflow
-from scripts.maintenance_install import BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, GUARDED_HELPER, GUARDED_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
+from scripts.maintenance_install import CANCEL_HELPER, BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, GUARDED_HELPER, GUARDED_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
 from scripts.maintenance_uninstall import Uninstaller
 
 
@@ -101,6 +101,7 @@ class UpgradeInstaller(Installer):
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (GUARDED_HELPER, GUARDED_SOURCE, 0o644, {"Workflow", "load_settings"}),
+                  (CANCEL_HELPER, SOURCE.with_name("maintenance_cancel.py"), 0o644, {"cancel_session", "validate_control"}),
                   (HELPER, SOURCE, 0o755, {"Coordinator", "read_maintenance"}))
         legacy = self.paths.path(LEGACY_HELPER)
         if self.existing(legacy):

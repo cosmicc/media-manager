@@ -981,3 +981,36 @@ must match that actual projection with `matching_guard_marker()` before and unde
 locks; reject explicit conflicting sessions and recheck the private session.
 Do not add a session requirement that existing writers cannot satisfy or rewrite
 markers/journals during repair. Regression tests must use the real marker writer.
+
+## v4.7 maintenance cancellation
+
+Read [cancellation workflow](docs/maintenance-cancellation.md) before changing
+`maintenance_cancel.py`, cancel CLI/agent verbs, dashboard control requests or
+cancelled-result schemas. The root OMV transaction requires the journal, standalone
+USB, native guarded and array exclusion locks, inherited by observation/SSH children.
+Never signal workers from session cancellation; refuse active or unverifiable
+workers. Require fresh registered production availability, error-free status and
+complete healthy SMART. Out-of-sync parity alone may remain for the next sync.
+Reuse the in-process locked preflight callback for SMART; never skip pre/post gates
+or recursively acquire the same native lock through the standalone wrapper.
+
+Preserve completed results, mark remaining jobs `cancelled`, and persist intent
+before restoration. Only `cancel_finish` authorizes the existing original-state
+agent restoration and full startup grace. Lost acknowledgements resume cancellation
+without stopping/restarting restored apps. Retain terminal private history on both
+hosts, date suppression, scrub policy, weekly obligations and immutable verification
+baselines; deferred Monday eligibility never changes original manifest dates.
+
+The approved navy/cyan dashboard queues only a bounded session/job-revision-bound
+request. Preserve source/origin/CSRF/JSON checks and explicit confirmation. Guard
+gets no SSH/Docker/device privileges. `cancel_request` reads the fixed spool only;
+OMV performs all safety checks at the next tick. Old requests cannot apply to new
+sessions. Cancelled results are never successful sync/scrub/backup observations.
+Upgrade both helpers; after closing an old-version hold deploy the updated container.
+Install/remove the cancellation sidecar with the complete helper bundle, and test
+actual installed imports. Run cancellation, HTTP, startup-grace, array, backup,
+scheduling, installed-helper and full root tests plus desktop/mobile browser checks.
+
+Known cancellation safety failures latch a review hold; only a new explicit CLI
+or dashboard attempt reopens those checks. Unrecorded interruptions and lost
+restoration acknowledgements resume the saved transaction without running jobs.

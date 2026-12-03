@@ -547,3 +547,11 @@ Registered preflight failures now retain their specific sanitized reason in the
 journal, alerts and cached dashboard. The daily coordinator log exists before
 preflight/native lock checks; alerts name its actual normal or fallback location.
 See [diagnostics and retention](guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair).
+
+## Cancelling a session (v4.7)
+
+The confirmed OMV `cancel --confirm-jobs-stopped` command and dashboard Cancel
+Maintenance request safely close failed/paused sessions without executing remaining
+jobs. Fresh worker, lock, array and SMART checks precede original-state restoration
+and startup grace. Cancelled work is not success; history and future obligations
+are preserved. See [the cancellation workflow](maintenance-cancellation.md).

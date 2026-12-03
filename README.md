@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.7** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -242,3 +242,9 @@ before upgrading a held system. Maintenance retry remains an explicit operator a
 The corrected v4.6 rerelease also supports existing maintenance markers without
 a session field. If helper repair reported a matching-marker error, update the
 checkout with `git pull --ff-only` and repeat the documented repair command.
+
+To close a failed or paused session without running its remaining jobs, use
+`sudo /usr/local/sbin/media-maintenance cancel --confirm-jobs-stopped` on OMV,
+or the dashboard's confirmed Cancel Maintenance request. Worker and array health
+checks must pass before original app states and the startup grace are restored.
+See [cancellation and recovery](docs/maintenance-cancellation.md).

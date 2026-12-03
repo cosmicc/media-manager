@@ -261,14 +261,18 @@ def array_job_lock(directory: Path | None = None):
 def process_identity(pid: int) -> dict | None:
     """Bind cancellation/recovery to boot ID and Linux process start ticks."""
     try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return {
-            "pid": pid,
-            "start": fields[19],
-            "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-        }
+        raw = Path(f"/proc/{pid}/stat").read_text()
     except FileNotFoundError:
-        return None
+        return None  # Only an absent PID stat is independent process-absence proof.
+    try:
+        fields = raw.rsplit(")", 1)[1].split()
+        start = fields[19]
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except (OSError, IndexError) as error:
+        raise BackupError('Worker identity cannot be verified; preserve the hold') from error
+    require(start.isdigit() and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot),
+            'Worker boot/start identity is invalid; preserve the hold')
+    return {'pid': pid, 'start': start, 'boot': boot}
 
 
 def process_alive(identity: dict | None) -> bool:
@@ -1047,6 +1051,9 @@ def snapshot(config: dict, state: dict | None) -> dict:
             finished_at=monthly.get("finished_at"),
             **{key: monthly[key] for key in ("source_backup_slot", "due_date") if key in monthly},
         )
+    deferred = state.get('verification_deferred', {}).get((monthly or {}).get('slot'))
+    if deferred:
+        result['monthly_verification']['due_date'] = deferred
     from maintenance import ZONE
 
     now = datetime.now(ZONE)
@@ -1155,9 +1162,10 @@ def validate_public_status(data: dict) -> dict:
         "probe_result": {"active", "idle", "standby", "failed", "unsupported"},
         "timer_result": {"configured", "failed", "unsupported"},
         "last_error": power_errors | {None},
-        "phase": {"pending", "running", "complete", "failed"},
+        "phase": {"pending", "running", "complete", "failed", "cancelled"},
         "status": {
             "idle",
+            "cancelled",
             "pending",
             "running",
             "paused",
@@ -1169,7 +1177,7 @@ def validate_public_status(data: dict) -> dict:
             "missed",
         },
         "trigger": {"weekly", "monthly", "manual", "retry", None},
-        "result": {"complete", "failed", None},
+        "result": {"complete", "failed", "cancelled", None},
     }
 
     def clean(value, key="", depth=0):
@@ -1617,6 +1625,8 @@ def manual(
 
 def recover(coordinator) -> None:
     """Explicitly retire an interrupted worker only after process and lock absence."""
+    require(not (coordinator.state or {}).get('cancellation'),
+            'Session cancellation is in progress; resume the confirmed cancellation instead')
     require(
         coordinator.state
         and coordinator.state["active"]

@@ -3,6 +3,38 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.7 - 12.03.2026
+
+### Added
+
+- Confirmed maintenance session cancellation through the OMV CLI and a protected
+  dashboard Cancel Maintenance request with explicit worker-stop confirmation.
+- Private cancellation history on both hosts and cached cancelled-session results
+  that distinguish unfinished work from successful sync, scrub and backup jobs.
+
+### Changed
+
+- Verify worker absence under maintenance, backup, native guarded and array locks;
+  require fresh registered mount, source, parity-status and production SMART
+  observations before restoring original media application states and policies.
+- Latch failed cancellation safety checks for explicit review and retry, without
+  repetitive every-minute probes.
+- Retain the full startup grace and persist cancellation intent so interrupted
+  requests resume cancellation without running any remaining maintenance jobs.
+- Preserve scrub catch-up settings and weekly backup obligations; cancelled monthly
+  verification retains its immutable baseline for the next eligible Monday.
+
+### Fixed
+
+- Treat unavailable or invalid boot/start observations as unknown, never proof
+  that a backup worker exited.
+- Prevent same-date scheduling and explicit retry from reopening cancelled work,
+  while permitting the next regular daily session at 02:00 Eastern.
+- Reuse continuously locked preflight during cancellation SMART checks, avoiding
+  nested native lock acquisition while keeping child exclusion descriptors.
+- Preserve original application starts and startup grace after lost cancellation
+  acknowledgements; never report skipped jobs as successful.
+
 ## 4.6 - 12.02.2026
 
 ### Added

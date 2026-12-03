@@ -5,6 +5,7 @@ array; device identity, incomplete observations and bad health stay explicit.
 """
 from dataclasses import dataclass
 from contextlib import closing
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -44,12 +45,13 @@ class CommandResult:
 
 
 def read_command(command: list[str], timeout: float, *, env: dict | None = None,
-                 limit: int = 1024 * 1024) -> CommandResult:
+                 limit: int = 1024 * 1024, pass_fds: tuple[int, ...] = ()) -> CommandResult:
     """Bound read-only command time/output; kill its process group on timeout."""
     try:
         with tempfile.TemporaryFile() as output:
             with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
-                                  stderr=subprocess.STDOUT, env=env, start_new_session=True) as process:
+                                  stderr=subprocess.STDOUT, env=env, start_new_session=True,
+                                  **({"pass_fds": pass_fds} if pass_fds else {})) as process:
                 complete = True
                 try:
                     code = process.wait(timeout=timeout)
@@ -500,7 +502,8 @@ def save_samples(path: Path, samples: list[dict], session: str) -> None:
             raise ArrayCheckError('SMART history could not be read/written; check private OMV state.') from error
 
 
-def check_smart_health(config_path: str, directory: Path, session: str, timeout: int = 30) -> dict:
+def check_smart_health(config_path: str, directory: Path, session: str, timeout: int = 30,
+                       *, preflight: Callable[[], None] | None = None, pass_fds: tuple[int, ...] = ()) -> dict:
     """Read all physical array disks without tests; incomplete/critical health holds apps."""
     samples, errors = [], []
     drive_roles = []
@@ -513,13 +516,23 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
             raise ArrayCheckError('SMART collection deadline exceeded')
         return min(limit, remaining)
 
+    def verify_mounts():
+        """Reuse the caller's continuously locked guarded preflight when supplied."""
+        if preflight is not None:
+            preflight()
+        else:
+            trusted_guarded(GUARDED)
+            result = read_command([str(GUARDED), 'preflight'], budget(120))
+            if not result.complete or result.code:
+                raise ArrayCheckError('Array mount/UUID preflight failed before SMART collection.')
+
+    def observe(command, limit):
+        return read_command(command, budget(limit), **({'pass_fds': pass_fds} if pass_fds else {}))
+
     try:
-        trusted_guarded(GUARDED)
-        preflight = read_command([str(GUARDED), 'preflight'], budget(120))
-        if not preflight.complete or preflight.code:
-            raise ArrayCheckError('Array mount/UUID preflight failed before SMART collection.')
+        verify_mounts()
         command = ['/usr/bin/snapraid'] + (['-c', config_path] if config_path else []) + ['devices']
-        devices = read_command(command, budget(120))
+        devices = observe(command, 120)
         if not devices.complete or devices.code:
             raise ArrayCheckError('SnapRAID physical device mapping is unavailable.')
         mapping = array_devices(devices.output)
@@ -530,7 +543,7 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
                 info = os.stat(device)
                 if not stat.S_ISBLK(info.st_mode) or info.st_rdev != entry['rdev']:
                     raise ArrayCheckError('physical device identity changed')
-                result = read_command([SMARTCTL, '-a', '-j', device], budget(timeout))
+                result = observe([SMARTCTL, '-a', '-j', device], timeout)
                 if not result.complete:
                     raise ArrayCheckError('SMART reading timed out or is incomplete')
                 sample = smart_sample(json.loads(result.output), entry['roles'], result.code)
@@ -546,9 +559,7 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
         if len({sample['identity'] for sample in samples}) != len(samples):
             raise ArrayCheckError('Physical SMART identities are duplicated; mapping requires review.')
         save_samples(directory / 'smart.sqlite3', samples, session)
-        postflight = read_command([str(GUARDED), 'preflight'], budget(120))
-        if not postflight.complete or postflight.code:
-            errors.append('Post-SMART mount/UUID preflight failed')
+        verify_mounts()
     except ArrayCheckError as error:
         errors.append(str(error))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):

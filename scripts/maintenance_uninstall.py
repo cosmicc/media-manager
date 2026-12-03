@@ -282,12 +282,12 @@ class Uninstaller:
                          key, Path(str(key) + ".pub"), pins, config}:
                 self.add_file(path)
         from scripts.maintenance_install import BACKUP_MODULES
-        for name in BACKUP_MODULES:
+        for name in (*BACKUP_MODULES, "maintenance_cancel"):
             sidecar = self.paths.path('/usr/local/sbin/' + name + '.py')
             if self.details(sidecar) is not None:
                 expected = Path(__file__).resolve().parents[1] / (name + '.py')
                 if self.contents(sidecar) != expected.read_bytes():
-                    raise InstallError('Modified USB backup helper; preserve for review')
+                    raise InstallError('Modified maintenance sidecar; preserve for review')
                 self.add_file(sidecar)
         module = self.paths.path(ARRAY_HELPER)
         if self.details(module) is not None:
