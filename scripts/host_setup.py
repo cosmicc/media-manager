@@ -258,6 +258,23 @@ class UpgradeInstaller(Installer):
         return hard_locked
 
 
+def matching_guard_marker(state: dict, marker: dict | None) -> bool:
+    """Match the real public projection without inventing a legacy session field.
+
+    The root-private journal owns the session identity. Coordinator.save() has
+    historically published active/detail and optional cached reports, without a
+    session. Require that projection to agree and still reject any explicit
+    conflicting session. The caller repeats this check under the journal lock
+    and separately verifies that the private session did not change.
+    """
+    if (not isinstance(marker, dict) or marker.get('schema') != 1
+            or marker.get('active') is not True
+            or 'session' in marker and marker['session'] != state['session']):
+        return False
+    return all(marker.get(field) == state.get(field)
+               for field in ('detail', 'media_backup', 'snapraid'))
+
+
 @contextmanager
 def idle_setup(role: str, *, repair_held_helpers: bool = False):
     """Refuse upgrades during observed maintenance and serialize local setup runs."""
@@ -289,8 +306,7 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
     if role == "media":
         config = checks.json_data(Path("/etc/torrent-guard-maintenance-agent.json"))
         marker = checks.json_data(Path(config["status_file"]) if config else Path("/config/torrent-guard/maintenance.json"))
-        if repair_held_helpers and (not isinstance(marker, dict) or marker.get('active') is not True
-                                    or marker.get('session') != state.get('session')):
+        if repair_held_helpers and not matching_guard_marker(state, marker):
             raise InstallError("Helper repair requires a matching active Guard marker")
         if not repair_held_helpers and marker is not None and (marker.get("schema") != 1 or marker.get("active") is not False):
             raise InstallError("Guard still has an active maintenance hold; recover it before upgrading")
@@ -322,8 +338,7 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
                 raise InstallError("Maintenance session changed during repair; operation withheld")
             if repair_held_helpers and role == 'media':
                 current_marker = checks.json_data(Path(config['status_file']) if config else Path('/config/torrent-guard/maintenance.json'))
-                if (not isinstance(current_marker, dict) or current_marker.get('schema') != 1
-                        or current_marker.get('active') is not True or current_marker.get('session') != original_session):
+                if not matching_guard_marker(state, current_marker):
                     raise InstallError("Guard hold changed during repair; operation withheld")
             if checks.processes():
                 raise InstallError("Maintenance worker appeared during setup; operation withheld")

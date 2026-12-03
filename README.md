@@ -238,3 +238,7 @@ For a failed SnapRAID maintenance hold, v4.6 provides private preflight logs and
 explicit helper-only repair that preserves stopped apps and recovery state.
 See [failed-hold recovery and log retention](docs/guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair)
 before upgrading a held system. Maintenance retry remains an explicit operator action.
+
+The corrected v4.6 rerelease also supports existing maintenance markers without
+a session field. If helper repair reported a matching-marker error, update the
+checkout with `git pull --ff-only` and repeat the documented repair command.

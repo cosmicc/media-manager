@@ -150,6 +150,13 @@ sudo python3 install.py omv --no-update --repair-held-helpers
 Use the direct Python command so an older launcher cannot reject the new flag.
 A dirty/diverged checkout needs reconciliation; never reset it to force an update.
 The media agent must have a matching active marker and recorded OMV failure.
+Existing public markers intentionally omit the session ID. Repair compares their
+published detail and optional reports with the root-private journal before and
+under locks, while rechecking the private session. Explicit conflicting marker
+sessions, missing/inactive markers and mismatched reports still refuse repair.
+The corrected v4.6 rerelease supports these existing markers without rewriting
+either file; if you saw "Helper repair requires a matching active Guard marker",
+update this checkout with `git pull --ff-only` and repeat the repair command.
 OMV must have a failed job, no running job and no restoration in progress.
 Repair rechecks processes/session under the setup/journal/watcher/observer/backup/
 array locks, plus the compatible native guarded lock on OMV. Busy or uncertain
