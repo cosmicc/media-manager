@@ -23,6 +23,9 @@ notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
 ### Fixed
 
+- Correct held-helper repair compatibility with real existing Guard markers,
+  which do not contain a session ID. Validate their published fields against
+  the private journal before and under locks, preserving both files unchanged.
 - Accept root-owned sticky-bit-protected `/run/lock` for the compatible guarded
   lock inode while retaining strict private directory/file permissions,
   no-follow opens, nonblocking locks and inherited writer exclusion.

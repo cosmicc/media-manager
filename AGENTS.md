@@ -973,3 +973,11 @@ or array preflight during repair. Normal setup remains idle-only. Run
 `tests/test_guarded_recovery.py`, `tests/test_host_setup_locks.py`, bundled/config-link,
 notification, restricted-status and all root tests. Fixture checks do not validate
 production disks or authorize host deployment.
+
+
+Guard marker compatibility: `Coordinator.save()` publishes schema/active/detail,
+updated_at and optional reports, not the private session ID. Held-helper repair
+must match that actual projection with `matching_guard_marker()` before and under
+locks; reject explicit conflicting sessions and recheck the private session.
+Do not add a session requirement that existing writers cannot satisfy or rewrite
+markers/journals during repair. Regression tests must use the real marker writer.

@@ -358,13 +358,62 @@ class SetupLockTests(InstallerFixture):
         journal = private / 'state.json'
         journal.write_text(json.dumps(state))
         journal.chmod(0o600)
-        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'a' * 32}))
+        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'a' * 32, 'detail': state['detail']}))
         marker.chmod(0o600)
         before = (journal.read_bytes(), marker.read_bytes())
         with host_setup.idle_setup('media', repair_held_helpers=True):
             self.assert_locked(private / 'lock')
         self.assertEqual((journal.read_bytes(), marker.read_bytes()), before)
-        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'b' * 32}))
+        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'b' * 32, 'detail': state['detail']}))
         with self.assertRaisesRegex(InstallError, 'matching active Guard marker'):
             with host_setup.idle_setup('media', repair_held_helpers=True):
                 self.fail('Mismatched session must refuse helper replacement')
+
+
+    def test_real_legacy_marker_allows_repair_without_rewriting_state(self):
+        """Use the actual writer, which never published a session in the marker."""
+        from maintenance import Coordinator
+        private = self.paths.path('/var/lib/torrent-guard-maintenance-agent')
+        marker = self.paths.path('/config/torrent-guard/maintenance.json')
+        for parent in (private, marker.parent):
+            parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        controller = Coordinator(private, marker)
+        controller.state = {
+            'schema': 1, 'active': True, 'role': 'docker', 'jobs': {},
+            'session': 'a' * 32, 'date': '2026-12-02',
+            'containers': {name: {'id': name + '-id', 'running': True, 'policy': 'unless-stopped'}
+                           for name in ('sonarr', 'radarr')},
+            'detail': 'OMV maintenance held after failure; review OMV job logs',
+            'snapraid': {'updated_at': 1, 'current_jobs': {'sync': 'failed'}},
+        }
+        controller.save()
+        self.assertNotIn('session', json.loads(marker.read_text()))
+        before = (controller.path.read_bytes(), marker.read_bytes())
+        with host_setup.idle_setup('media', repair_held_helpers=True):
+            self.assert_locked(private / 'lock')
+        self.assertEqual((controller.path.read_bytes(), marker.read_bytes()), before)
+        # A stale/mismatched public projection is never upgraded into authorization.
+        original = json.loads(marker.read_text())
+        real_locks = self.checks.locks
+
+        @contextmanager
+        def changed_marker(journals, **kwargs):
+            with real_locks(journals, **kwargs):
+                marker.write_text(json.dumps({**original, 'detail': 'Changed while acquiring locks'}))
+                yield
+
+        with patch.object(self.checks, 'locks', side_effect=changed_marker):
+            with self.assertRaisesRegex(InstallError, 'Guard hold changed during repair'):
+                with host_setup.idle_setup('media', repair_held_helpers=True):
+                    self.fail('Locked recheck must reject a changed marker')
+        for change in ({'detail': 'Different hold'}, {'active': False}, {'schema': 2},
+                       {'session': 'b' * 32}, {'snapraid': {'updated_at': 2}}):
+            marker.write_text(json.dumps({**original, **change}))
+            with self.subTest(change=change):
+                with self.assertRaises(InstallError):
+                    with host_setup.idle_setup('media', repair_held_helpers=True):
+                        self.fail('Mismatched marker must refuse repair')
+        marker.unlink()
+        with self.assertRaises(InstallError):
+            with host_setup.idle_setup('media', repair_held_helpers=True):
+                self.fail('Missing marker must refuse repair')
