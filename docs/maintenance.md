@@ -533,3 +533,17 @@ their saved writer set; helper upgrades are still forbidden during active work.
 Upgrade media first, then OMV, outside maintenance when deploying this change.
 Lidarr's optional dashboard API credentials do not authorize Docker operations or
 music download processing; maintenance is enforced by its private host registration.
+
+## Failed-hold helper repairs (v4.6)
+
+Normal setup and deployment remain blocked during active maintenance. An explicit
+`install.py ROLE --no-update --repair-held-helpers` repairs installed helper code
+only during a verified failed hold under runtime locks. It preserves both
+journals, saved container states, completed jobs and all holds, without retrying
+maintenance or restarting containers. Update the checkout first and follow the
+[guarded recovery procedure](guarded-snapraid.md#repair-an-existing-failed-hold-without-restarting-apps).
+
+Registered preflight failures now retain their specific sanitized reason in the
+journal, alerts and cached dashboard. The daily coordinator log exists before
+preflight/native lock checks; alerts name its actual normal or fallback location.
+See [diagnostics and retention](guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair).

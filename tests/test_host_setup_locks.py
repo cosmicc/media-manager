@@ -270,3 +270,101 @@ class SetupLockTests(InstallerFixture):
         execute.assert_called_once()
         install.assert_called_once()
         self.assert_released()
+
+
+    def held_state(self):
+        """Create a failed journal whose saved recovery information must stay byte-identical."""
+        from test_bundled_snapraid import root_info
+        real_fstat = os.fstat
+        context = patch('snapraid_guarded.os.fstat', side_effect=lambda fd:
+                        root_info(real_fstat(fd)) if os.path.isdir(f'/proc/self/fd/{fd}')
+                        or os.readlink(f'/proc/self/fd/{fd}').endswith('/snapraid-guarded.lock')
+                        else real_fstat(fd))
+        context.start()
+        self.addCleanup(context.stop)
+        self.private.mkdir(parents=True, mode=0o700, exist_ok=True)
+        state = {'schema': 1, 'active': True, 'jobs': {'sync': 'complete', 'scrub': 'failed'},
+                 'session': 'a' * 32, 'containers': {'sonarr': {'running': True}},
+                 'job_failure': {'job': 'scrub', 'kind': 'preflight'}}
+        path = self.private / 'state.json'
+        path.write_text(json.dumps(state))
+        path.chmod(0o600)
+        return path
+
+    def test_held_helper_repair_preserves_journal_and_all_lock_inodes(self):
+        state = self.held_state()
+        before = state.read_bytes()
+        native = self.backup_path.parent / 'snapraid-guarded.lock'
+        native.touch(mode=0o600)
+        inode = native.stat().st_ino
+        with patch('snapraid_guarded.LOCK', native):
+            with host_setup.idle_setup('omv', repair_held_helpers=True):
+                self.assert_install_locked()
+                self.assert_locked(native)
+                self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(native.stat().st_ino, inode)
+        self.assertEqual(state.read_bytes(), before)
+        self.assert_released()
+        with self.assertRaises(InstallError):
+            with host_setup.idle_setup('omv'):
+                self.fail('Normal install must still refuse the hold')
+
+    def test_held_helper_repair_refuses_native_contention_and_running_phase(self):
+        state = self.held_state()
+        native = self.backup_path.parent / 'snapraid-guarded.lock'
+        with patch('snapraid_guarded.LOCK', native):
+            with self.external_lock(native):
+                with self.assertRaisesRegex(RuntimeError, 'holds the array lock'):
+                    with host_setup.idle_setup('omv', repair_held_helpers=True):
+                        self.fail('Native writer must exclude helper replacement')
+        data = json.loads(state.read_text())
+        data['jobs']['sync'] = 'running'
+        state.write_text(json.dumps(data))
+        with self.assertRaises(InstallError):
+            with host_setup.idle_setup('omv', repair_held_helpers=True):
+                self.fail('A running job must exclude repair')
+        self.assert_released()
+
+    def test_held_helper_repair_entrypoint_only_replaces_code(self):
+        state = self.held_state()
+        before = state.read_bytes()
+        self.installer.helper()
+        native = self.backup_path.parent / 'snapraid-guarded.lock'
+        with (
+            patch('snapraid_guarded.LOCK', native),
+            patch.object(sys, 'argv', ['install.py', 'omv', '--no-update', '--repair-held-helpers']),
+            patch.object(host_setup, 'os', self.host_os),
+            patch.object(host_setup, 'UpgradeInstaller', return_value=self.installer),
+            patch.object(self.installer, 'helper') as helper,
+            patch.object(host_setup, 'install_omv') as setup,
+            patch.object(host_setup, 'AppInstall') as app,
+        ):
+            self.assertEqual(host_setup.main(), 0)
+        helper.assert_called_once_with()
+        setup.assert_not_called()
+        app.assert_not_called()
+        self.assertEqual(state.read_bytes(), before)
+        self.assert_released()
+
+
+    def test_media_repair_requires_matching_failed_hold_and_preserves_marker(self):
+        private = self.paths.path('/var/lib/torrent-guard-maintenance-agent')
+        marker = self.paths.path('/config/torrent-guard/maintenance.json')
+        for parent in (private, marker.parent):
+            parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        state = {'schema': 1, 'active': True, 'role': 'docker', 'jobs': {},
+                 'session': 'a' * 32, 'containers': {'sonarr': {'running': True}},
+                 'detail': 'OMV maintenance held after failure; review OMV job logs'}
+        journal = private / 'state.json'
+        journal.write_text(json.dumps(state))
+        journal.chmod(0o600)
+        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'a' * 32}))
+        marker.chmod(0o600)
+        before = (journal.read_bytes(), marker.read_bytes())
+        with host_setup.idle_setup('media', repair_held_helpers=True):
+            self.assert_locked(private / 'lock')
+        self.assertEqual((journal.read_bytes(), marker.read_bytes()), before)
+        marker.write_text(json.dumps({'schema': 1, 'active': True, 'session': 'b' * 32}))
+        with self.assertRaisesRegex(InstallError, 'matching active Guard marker'):
+            with host_setup.idle_setup('media', repair_held_helpers=True):
+                self.fail('Mismatched session must refuse helper replacement')
