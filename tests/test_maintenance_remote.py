@@ -82,6 +82,11 @@ class RemoteMaintenanceTests(unittest.TestCase):
             return json.dumps([self.rows[args[2]]])
         if args[0] in ("start", "stop"):
             self.rows[args[-1].removesuffix("-id")]["State"]["Running"] = args[0] == "start"
+        if args[0] == "update" and args[1].startswith("--restart="):
+            name, _, retries = args[1].split("=", 1)[1].partition(":")
+            self.rows[args[-1].removesuffix("-id")]["HostConfig"]["RestartPolicy"] = {
+                "Name": name, "MaximumRetryCount": int(retries or 0),
+            }
         return ""
 
     def process(self, command, **kwargs):
@@ -128,6 +133,29 @@ class RemoteMaintenanceTests(unittest.TestCase):
         self.assertTrue(self.controller.state['active'])
         self.assertFalse(self.rows['lidarr']['State']['Running'])
         self.assertFalse(any(call[0] == 'start' for call in self.calls))
+
+    def test_repair_hold_attests_all_three_writers_without_starting_or_stopping(self):
+        self.rows["lidarr"] = json.loads(json.dumps(self.rows["radarr"]))
+        self.rows["lidarr"]["Id"] = "lidarr-id"
+        self.container_names = ("sonarr", "radarr", "lidarr")
+        self.controller.tick(self.at(9, 2))
+        session = self.controller.state["session"]
+
+        def attest():
+            return agent_request("verify_repair_hold " + session, self.agent, self.marker,
+                                 container_names=self.container_names)
+
+        self.calls.clear()
+        self.assertTrue(attest()["repair_hold"])
+        self.assertEqual({call[2] for call in self.calls}, set(self.container_names))
+        self.assertTrue(all(call[:2] == ("container", "inspect") for call in self.calls))
+        self.rows["lidarr"]["HostConfig"]["RestartPolicy"]["Name"] = "always"
+        with self.assertRaisesRegex(MaintenanceError, "restarts disabled"):
+            attest()
+        self.rows["lidarr"]["HostConfig"]["RestartPolicy"]["Name"] = "no"
+        self.rows["radarr"]["State"]["Running"] = True
+        with self.assertRaisesRegex(MaintenanceError, "verified stopped"):
+            attest()
 
     def test_two_hosts_monday_jobs_run_consecutively_with_independent_journals(self):
         self.controller.tick(self.at(9, 2))

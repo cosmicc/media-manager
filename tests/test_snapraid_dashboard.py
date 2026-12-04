@@ -4,13 +4,45 @@ import json
 import unittest
 from unittest.mock import patch
 
-from maintenance import (MaintenanceError, RemoteCoordinator, agent_request,
+from maintenance import (MaintenanceError, RemoteCoordinator, SnapraidStatus, agent_request,
                          array_snapshot, read_maintenance, validate_array_status)
 from test_maintenance_remote import RemoteMaintenanceTests
 
 
 class ArrayProjectionTests(unittest.TestCase):
     """Privacy, unknown readings and independently retained historical outcomes."""
+
+    def test_bad_positions_require_complete_noncontradictory_status(self):
+        healthy = "No sync is in progress.\nNo error detected."
+        bad = "DANGER! In the array there are 3 errors!\nThey are at blocks: 0-1 4"
+        for text, complete, expected in (
+            (healthy, True, 0), (bad, True, 3), (healthy, False, None),
+            (healthy + "\n" + bad, True, None), ("No error detected.", True, None),
+            (bad.replace("0-1 4", "0-1 1"), True, None),
+            (bad.replace("0-1 4", "0-1 4 and 2 more..."), True, None),
+            (bad.replace("0-1 4", "0-4294967296"), True, None),
+            ("", True, None),
+        ):
+            with self.subTest(text=text, complete=complete):
+                self.assertEqual(SnapraidStatus(text, complete=complete).bad_position_count(), expected)
+
+    def test_oldest_scrub_age_is_unknown_when_missing_or_partial(self):
+        text = "The oldest block was scrubbed 7 days ago, the median 3, the newest 0."
+        self.assertEqual(SnapraidStatus(text, complete=True).oldest_scrub_days(), 7)
+        self.assertIsNone(SnapraidStatus(text).oldest_scrub_days())
+        self.assertIsNone(SnapraidStatus(text + "\n" + text, complete=True).oldest_scrub_days())
+
+    def test_later_failure_retains_distinct_success_and_evidence_timestamps(self):
+        state = {"jobs": {"sync": "complete"}, "array_result_at": {"sync": 100},
+                 "array_integrity": {"at": 101, "bad_positions": 0, "registered_at": 101, "parity_levels": 1}}
+        first = array_snapshot(state)
+        failed = array_snapshot({"jobs": {"sync": "failed"}, "array_result_at": {"sync": 200},
+                                 "snapraid_status": first})
+        self.assertEqual(failed["last_success"], {"sync": 100})
+        self.assertEqual(failed["jobs"]["sync"]["at"], 200)
+        self.assertEqual(failed["integrity"], first["integrity"])
+        with self.assertRaises(ValueError):
+            validate_array_status({**failed, "integrity": {"at": 101, "bad_positions": True}})
 
     def test_history_survives_sync_only_plan_and_has_no_private_smart_values(self):
         state = {"jobs": {"sync": "complete", "scrub": "complete"},

@@ -66,6 +66,7 @@ incomplete health. The installer migrates the recognized legacy scripts into
 private array registration and archives their exact originals; unknown customized
 scripts require review. It never reformats, initializes parity or starts a sync.
 See [guarded workflow registration and upgrade](docs/guarded-snapraid.md).
+For eligible sites, follow the [automatic repair enrollment and recovery guide](docs/array-safety.md#enable-guarded-automatic-repair).
 The installer also enables independent drive accessibility monitoring every
 60 seconds using the existing Pushover keys; pausing the coordinated job leaves
 this monitoring active. See [drive monitoring](docs/array-monitoring.md) and

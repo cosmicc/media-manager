@@ -148,11 +148,121 @@ function renderMaintenanceControl(maintenance) {
     queuedCancellationRevision = null;
   }
 }
+// Field age is based on the original observation, never the publication time.
+function renderRecoveryReadiness(maintenance, now) {
+  const data = maintenance?.snapraid;
+  const metrics = $("readiness-metrics"), checks = $("readiness-checks");
+  metrics.replaceChildren();
+  checks.replaceChildren();
+  const integrity = data?.integrity;
+  const coverage = data?.coverage;
+  const smart = data?.smart;
+  const fresh = (at, hours = 26) => Number.isFinite(at) && at <= now + 60 && now - at <= hours * 3600;
+  const lastSuccess = job => data?.last_success?.[job] ?? (data?.jobs?.[job]?.status === "complete" ? data.jobs[job].at : null);
+  const sync = lastSuccess("sync"), scrub = lastSuccess("scrub");
+  const current = data?.current_jobs || {};
+  const phase = Object.entries(current).find(([, value]) => value === "running")?.[0];
+  const held = maintenance?.active && (data?.failure_reason || Object.values(current).includes("failed") || data?.control?.result === "refused");
+  const bad = Number.isSafeInteger(integrity?.bad_positions) ? integrity.bad_positions : null;
+  const repair = data?.repair;
+  const inProgress = maintenance?.active && ["assessing", "rereading", "reserved", "verifying"].includes(repair?.stage)
+    && now - data.updated_at <= 180 && !held;
+  const repairHeld = repair && !["verified", "resolved"].includes(repair.stage) && !inProgress;
+  const failingDrive = smart?.drives?.some(drive => drive.status === "bad");
+  const warningDrive = smart?.drives?.some(drive => drive.status === "warning");
+  const blocked = held || repairHeld || (!inProgress && bad > 0) || failingDrive;
+  const heading = $("readiness-state");
+  heading.textContent = blocked ? "Blocked / critical" : inProgress ? "Repair in progress"
+    : warningDrive && fresh(smart.at) || repair?.prior_read ? "Attention" : "Unknown / stale";
+  heading.className = blocked ? "error" : warningDrive ? "warn" : "note";
+  $("readiness-reason").textContent = blocked
+    ? (held ? data?.failure_reason || "Maintenance is held. Review the OMV coordinator log." : repairHeld
+      ? "An integrity incident requires review of the private OMV repair logs." : bad > 0
+      ? "SnapRAID reported bad positions. Review the guarded logs." : "The last SMART check reported a critical disk issue.")
+    : phase ? `Maintenance phase: ${phase}. Observations update after the job.`
+      : "Cached checks describe the last scheduled observations. Current recovery confidence is unverified.";
+  function metric(label, value, at) {
+    const item = node("div", undefined, "backup-metric");
+    const detail = node("dd", value);
+    if (Number.isFinite(at)) {
+      if (value) detail.append(document.createTextNode(" · "));
+      detail.append(stamp(at));
+    }
+    item.append(node("dt", label), detail);
+    metrics.append(item);
+  }
+  metric("Configured fault tolerance", integrity?.parity_levels
+    ? `${integrity.parity_levels} ${integrity.parity_levels === 1 ? "disk" : "disks"} (configured)` : "Unknown",
+    integrity?.registered_at);
+  metric("Known bad positions", bad === null ? "Unknown" : String(bad) + (fresh(integrity.at) ? "" : " (last observed)"), integrity?.at);
+  metric("Last successful sync", Number.isFinite(sync) ? "" : "Unknown", sync);
+  metric("Last successful scrub", Number.isFinite(scrub) ? "" : "Unknown", scrub);
+  if (repair) {
+    const state = repair.stage === "verified"
+      ? repair.repaired === 0 ? "Reread verified. No repair performed."
+        : `Verified ${repair.repaired} repaired positions and ${repair.files} data files`
+      : repair.stage === "resolved" ? "Resolved after operator review" : repair.stage;
+    metric("Last integrity incident", `${state} · ${repair.role || "unattributed disk"} · ${repair.id}`, repair.at);
+  }
+  const percent = coverage?.unscrubbed_percent;
+  const showCoverage = Number.isFinite(percent) && percent >= 0 && percent <= 100;
+  const progress = $("readiness-progress");
+  progress.hidden = !showCoverage;
+  if (showCoverage) progress.value = 100 - percent;
+  else progress.removeAttribute("value");
+  const coverageLabel = $("readiness-coverage");
+  coverageLabel.textContent = showCoverage
+    ? `${100 - percent}% of array blocks scrubbed at least once (${percent}% never scrubbed)` +
+      (fresh(coverage.at) ? "" : " · last known sample")
+    : "Unknown";
+  if (Number.isFinite(coverage?.oldest_days)) {
+    coverageLabel.append(document.createTextNode(` · oldest verified block was scrubbed ${coverage.oldest_days} days before this sample`));
+  }
+  if (Number.isFinite(coverage?.at)) coverageLabel.append(document.createTextNode(" · "), stamp(coverage.at));
+  function check(label, severity, detail, at) {
+    const row = node("li");
+    const explanation = node("div", label + ". " + detail);
+    if (Number.isFinite(at)) explanation.append(document.createTextNode(" · "), stamp(at));
+    row.append(node("strong", severity[0].toUpperCase() + severity.slice(1), severity), explanation);
+    checks.append(row);
+  }
+  const registered = fresh(integrity?.registered_at);
+  check("Registered data and parity devices", registered ? "pass" : "unknown",
+    registered ? "The guarded preflight found the registered mounts" : "No recent verified registration observation", integrity?.registered_at);
+  check("Filesystem UUIDs and mount identities", registered ? "pass" : "unknown",
+    registered ? "Matched guarded registration at preflight" : "Fresh identity evidence is unavailable", integrity?.registered_at);
+  check("Parity accessibility and usability", "unknown", "An independent recoverability result is unavailable");
+  check("Content files and recovery copy", "unknown", "No verified recovery metadata copy is recorded");
+  check("Recorded bad positions", bad > 0 ? "fail" : bad === 0 && fresh(integrity.at) ? "pass" : "unknown",
+    bad === null ? "No complete status observation" : `${bad} in the last valid status`, integrity?.at);
+  const latestSync = data?.jobs?.sync;
+  check("Later sync or repair interruption", held && current.sync === "failed" ? "fail" : "unknown",
+    latestSync?.status === "failed" ? "The latest recorded sync failed" : "No independent repair verification result", latestSync?.at);
+  const delta = Object.entries(data?.scan?.counts || {}).filter(([key, value]) => key !== "equal" && value > 0);
+  check("Unsynchronized changes", "unknown",
+    delta.length ? "Last pre-sync scan: " + delta.map(([key, value]) => `${key} ${value}`).join(", ")
+      : "Current diff is unavailable", data?.scan?.at);
+  const smartPass = smart?.complete && smart.drives?.length && smart.drives.every(drive => drive.status === "good");
+  check("SMART health", failingDrive ? "fail" : fresh(smart?.at) && smartPass ? "pass"
+    : fresh(smart?.at) && warningDrive ? "warning" : "unknown",
+    failingDrive ? "At least one disk has a critical result" : smartPass ? "The last check found no issues"
+      : warningDrive ? "Review the drive health results above" : "Fresh complete SMART readings are unavailable", smart?.at);
+  const temperatures = (smart?.drives || []).filter(drive => Number.isFinite(drive.temperature_c));
+  check("Drive temperatures", fresh(smart?.at) && smartPass && temperatures.length === smart.drives.length ? "pass" : "unknown",
+    temperatures.length ? temperatures.map(drive => `${drive.name} ${drive.temperature_c}°C`).join(", ")
+      : "Individual temperatures are unavailable in this snapshot", smart?.at);
+  check("Scheduled sync and scrub", fresh(sync) && fresh(scrub, 8 * 24) ? "pass" : sync || scrub ? "warning" : "unknown",
+    "Dashboard checks daily sync and weekly scrub recency. See job timestamps above");
+  check("Maintenance hold", held ? "fail" : "unknown",
+    held ? "Review the reason and OMV recovery instructions before retrying" : "No independently verified integrity hold status");
+}
+
 // SnapRAID fields are cached on OMV and validated by the restricted host agent.
 // No refresh or rendering path issues hardware queries or maintenance commands.
 function renderSnapraid(maintenance, now) {
   const data = maintenance?.snapraid;
   renderMaintenanceControl(maintenance);
+  renderRecoveryReadiness(maintenance, now);
   const metrics = $("snapraid-metrics"), drives = $("snapraid-drives");
   metrics.replaceChildren(); drives.replaceChildren();
   $("snapraid-state").className = "note";

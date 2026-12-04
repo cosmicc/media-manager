@@ -49,6 +49,8 @@ grace interval has elapsed (15 minutes by default).
   Pre-sync array/diff checks block suspicious changes;
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
   readings. SMART alerts list disks with issues or one all-disks-passed summary.
+  Recovery Readiness shows cached integrity observations, their age, and gaps in evidence.
+  Supported OMV installations can enroll an exclusive writer set for [guarded automatic repair](docs/array-safety.md#enable-guarded-automatic-repair).
   See [array protection and SMART](docs/array-safety.md) and [notification setup](docs/maintenance.md#pushover-notifications).
   The repository includes all three guarded SnapRAID command scripts; the OMV
   installer registers the array and installs their shared engine. See the

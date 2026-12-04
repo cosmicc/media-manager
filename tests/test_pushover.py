@@ -79,7 +79,8 @@ class NotificationSequenceTests(remote.RemoteMaintenanceTests):
         self.assertTrue(self.alerts[1][1].startswith(
             'Sync completed successfully. Weekly scrub is starting. Sonarr and Radarr remain stopped.\n'))
         self.assertIn('\nSync Time: 23min 45sec\n\nSnapRAID status:', self.alerts[1][1])
-        self.assertIn('\nSync Time: 23min 45sec\nScrub Time: 2hrs 23min\n\nSnapRAID status:', self.alerts[2][1])
+        self.assertIn('\nSync Time: 23min 45sec\nScrub Time: 2hrs 23min\nIntegrity repair: Not needed\n\nSnapRAID status:',
+                      self.alerts[2][1])
         for _, message, _ in self.alerts:
             self.assertNotRegex(message, r'^\d{2}\.\d{2}\.\d{4}')
             self.assertLessEqual(len(message), 1024)

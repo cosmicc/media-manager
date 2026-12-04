@@ -44,6 +44,20 @@
         <p id="snapraid-smart" class="note"></p>
         <div id="snapraid-drives" class="snapraid-drives"></div>
       </section>
+      <section class="panel snapraid-panel" aria-labelledby="readiness-title">
+        <div class="section-head">
+          <h2 id="readiness-title">SnapRAID Recovery Readiness</h2>
+          <strong id="readiness-state" role="status">Unknown</strong>
+        </div>
+        <p id="readiness-reason" class="note"></p>
+        <dl id="readiness-metrics" class="backup-metrics"></dl>
+        <div class="readiness-coverage">
+          <label for="readiness-progress">Scrub coverage</label>
+          <p id="readiness-coverage" class="note">Unknown</p>
+          <progress id="readiness-progress" max="100" hidden></progress>
+        </div>
+        <ul id="readiness-checks" class="readiness-checks"></ul>
+      </section>
       <div class="main-grid">
         <section class="panel activity-panel">
           <div class="section-head">
