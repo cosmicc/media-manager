@@ -486,9 +486,10 @@ def array_snapshot(state: dict) -> dict:
         result["integrity"] = state["array_integrity"]
     if isinstance(state.get("integrity_repair"), dict):
         record = state["integrity_repair"]
-        result["repair"] = {"marked": len(record.get("positions", [])),
-                            **{key: record[key] for key in
-                               ("id", "at", "stage", "role", "repaired", "remaining", "files", "prior_read") if key in record}}
+        result["repair"] = {key: record[key] for key in
+                            ("id", "at", "stage", "role", "repaired", "remaining", "files", "prior_read") if key in record}
+        if record.get("positions"):
+            result["repair"]["marked"] = len(record["positions"])
     if isinstance(state.get("array_coverage"), dict):
         result["coverage"] = state["array_coverage"]
     gate = state.get("pre_sync")
