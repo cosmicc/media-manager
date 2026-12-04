@@ -114,6 +114,87 @@ replacement drive starts separately. Old evidence is retained when counters
 reset; a different or unreadable database is never silently reinitialized.
 This database is separate from Guard's `/state` and from both maintenance journals.
 
+### Recovery readiness and write exclusion
+
+Cached readiness observations describe the last scheduled checks. The
+coordinator's locks and remote container stop acknowledgements cover enrolled
+operations and applications. A repair fence can instead verify that every
+write-capable client is stopped, flush its pending writes, and prevent those
+clients from restarting through verification. This requires an exhaustive writer
+inventory and no independent writable access to the NFS or SMB/CIFS exports.
+When that boundary cannot be verified, leave repair withheld.
+
+A targeted check can return a nonzero status for recoverable corruption.
+Validate the installed build's structured results before interpreting that exit.
+Upstream 12.3 and 15.2 differ in their error tags and summaries. An unidentified
+`vnone` executable alone does not establish which parser applies.
+The OMV Extras AMD64 `snapraid_12.3-1` package also reports `vnone`.
+Its verified executable digest identifies the tested 12.3 dialect.
+The three-app hold check verifies the saved Sonarr, Radarr and Lidarr container
+identities, confirms each is stopped with restarts disabled, and flushes pending
+client writes. A site using this boundary must keep independent writers out
+of the repair window.
+For small corruption incidents, validate the full list of marked positions.
+Reject duplicate, truncated, inconsistent and oversized lists. A marked position
+does not identify the affected disk or prove recoverability.
+See the [SnapRAID CLI manual](https://www.snapraid.it/manual.html) and
+[structured log reference](https://www.snapraid.it/manual-log).
+
+### Enable guarded automatic repair
+
+Update both host helpers, with the media host first. Enroll Lidarr alongside
+Sonarr and Radarr. For a site where these are the **only** array writers during
+maintenance, update the existing root-owned OMV coordinator configuration
+using `sudoedit /etc/torrent-guard-maintenance.json`. Merge these keys into the
+existing JSON, keeping the other settings and credentials:
+
+```json
+{
+  "automatic_snapraid_repair": true,
+  "snapraid_repair_exclusive_writers": true
+}
+```
+
+`automatic_snapraid_repair` defaults to true. The exclusive-writer declaration
+defaults to false and requires explicit site enrollment. Set either key to
+false to withhold automatic writes. The normal guarded corruption checks and
+existing incident holds still apply. Enabling the settings does not start a
+job. The next eligible maintenance session verifies the three-app hold.
+
+Repair currently supports the tested OMV Extras AMD64 `snapraid_12.3-1` binary
+digest. An upgrade or replacement binary requires its own validation. The
+workflow permits at most 32 distinct bad positions on one registered disk, with
+no repeated disk or position in the prior 30 days and no split parity. The
+synchronized 12.3 status, clean diff, stable ATA SMART history, clean kernel
+storage observations, protected metadata copies, and complete targeted check
+must all agree. Missing kernel evidence, ambiguous scope, unhealthy disks and
+interrupted sync require review. A single fresh, precisely attributed read EIO
+may receive one diagnostic bad-block reread under the same gates. Recurring I/O
+holds. A reread that clears the marks reports a warning and zero repairs.
+
+The guarded coordinator writes an attempt reservation and runs `-e fix` once.
+It requires matching per-position repair results, a successful `-p bad scrub`,
+a fresh clean status and diff, and fresh device and health checks. The logs and
+recovery metadata are private under
+`/var/lib/torrent-guard-maintenance-array/repair-<incident-id>/`. The same
+directory contains the `integrity.json` ledger and `integrity-sync.json` intent.
+Preserve these across upgrades, rollback and uninstall. Keep the array frozen
+if an attempt fails. When rollback requires older helpers that do not read the
+ledger, pause scheduled jobs until the incident has been resolved.
+
+After manual recovery, use an active maintenance hold and run this on OMV:
+
+```bash
+sudo /usr/local/sbin/media-maintenance resolve-integrity --confirm-jobs-stopped
+sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped
+```
+
+Resolution requires worker exit, the held apps, fresh production health,
+synchronized parity status, and a clean diff. It acknowledges the incident after
+those checks and retains its history. It performs no fix, sync or restoration.
+Cancellation never erases an integrity hold. Retrying a reserved or interrupted
+repair cannot repeat the fix.
+
 Pushover lists per-drive values only for disks with warnings or critical issues,
 and retains incomplete-check diagnostics. When all disks are healthy, it reports
 “All disks passed SMART tests.” Full readings remain in private SMART history.

@@ -105,6 +105,33 @@ class SnapraidStatus:
     label: str = "SnapRAID status"
     complete: bool = False
 
+    def bad_position_count(self) -> int | None:
+        """Read the reported bad-position count without guessing from partial status."""
+        from snapraid_guarded import BAD_COUNT, marked_positions
+
+        if not self.complete:
+            return None
+        lines = self.text.splitlines()
+        counts = [int(match[1]) for line in lines if (match := BAD_COUNT.fullmatch(line))]
+        clean = lines.count("No error detected.")
+        if len(counts) == 1 and not clean:
+            count = counts[0]
+            if count <= 32 and marked_positions(lines, count) is None:
+                return None
+            return count
+        if not counts and clean == 1 and "No sync is in progress." in lines and not any(
+                line.startswith(("DANGER!", "WARNING! The array is NOT fully synced")) for line in lines):
+            return 0
+        return None
+
+    def oldest_scrub_days(self) -> int | None:
+        """Return the oldest scrub age only when reported by a complete status."""
+        if not self.complete:
+            return None
+        ages = [int(match[1]) for line in self.text.splitlines()
+                if (match := re.fullmatch(r"The oldest block was scrubbed (\d{1,7}) days? ago, .+\.", line))]
+        return ages[0] if len(ages) == 1 else None
+
     def summary(self) -> str:
         """Omit the scrub-age chart from display without changing policy evidence."""
         lines = self.text.splitlines()
@@ -331,7 +358,32 @@ def validate_array_status(data: dict) -> dict:
         if not isinstance(value, dict) or set(value) - set(allowed):
             raise ValueError("Invalid array status fields")
 
-    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule", "failure_reason", "control", "last_cancellation"))
+    fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule",
+                  "failure_reason", "control", "last_cancellation", "integrity", "last_success", "repair"))
+    fields(data.get("last_success", {}), ("sync", "scrub"))
+    if any(not number(at) for at in data.get("last_success", {}).values()):
+        raise ValueError("Invalid last successful job timestamp")
+    if "integrity" in data:
+        value = data["integrity"]
+        fields(value, ("at", "bad_positions", "registered_at", "parity_levels"))
+        count = value.get("bad_positions")
+        if not number(value.get("at")) or (count is not None and (type(count) is not int or not number(count))):
+            raise ValueError("Invalid bad position observation")
+        if "registered_at" in value and not number(value["registered_at"]):
+            raise ValueError("Invalid registration observation")
+        if "parity_levels" in value and (type(value["parity_levels"]) is not int or not 1 <= value["parity_levels"] <= 6):
+            raise ValueError("Invalid parity level count")
+    if "repair" in data:
+        value = data["repair"]
+        fields(value, ("id", "at", "stage", "role", "marked", "repaired", "remaining", "files", "prior_read"))
+        if (not isinstance(value.get("id"), str) or not re.fullmatch(r"[a-f0-9]{32}", value["id"])
+                or not number(value.get("at"))
+                or value.get("stage") not in ("blocked", "assessing", "rereading", "reserved", "verifying", "verified", "resolved")
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{0,64}", value.get("role", ""))
+                or ("prior_read" in value and type(value["prior_read"]) is not bool)
+                or any(type(value[key]) is not int or not number(value[key], 32)
+                       for key in ("marked", "repaired", "remaining", "files") if key in value)):
+            raise ValueError("Invalid integrity repair observation")
     if not number(data.get("updated_at")):
         raise ValueError("Invalid array status timestamp")
     fields(data.get("jobs", {}), ("sync", "scrub"))
@@ -346,10 +398,13 @@ def validate_array_status(data: dict) -> dict:
         raise ValueError("Invalid array job phase")
     if "coverage" in data:
         value = data["coverage"]
-        fields(value, ("at", "unscrubbed_percent"))
+        fields(value, ("at", "unscrubbed_percent", "oldest_days"))
         if not number(value.get("at")) or (value.get("unscrubbed_percent") is not None
                 and not number(value["unscrubbed_percent"], 100)):
             raise ValueError("Invalid array coverage")
+        if "oldest_days" in value and (type(value["oldest_days"]) is not int
+                                       or not number(value["oldest_days"], 10**7 - 1)):
+            raise ValueError("Invalid oldest scrub age")
     if "scan" in data:
         from torrent_guard_array import DIFF_KEYS
         value = data["scan"]
@@ -364,11 +419,14 @@ def validate_array_status(data: dict) -> dict:
                 or not isinstance(value.get("drives"), list) or len(value["drives"]) > 64):
             raise ValueError("Invalid array SMART report")
         for drive in value["drives"]:
-            fields(drive, ("name", "status"))
+            fields(drive, ("name", "status", "temperature_c"))
             if (not isinstance(drive.get("name"), str)
                     or not re.fullmatch(r"[A-Za-z0-9_.+, -]{1,256}", drive["name"])
                     or drive.get("status") not in ("good", "warning", "bad", "unknown")):
                 raise ValueError("Invalid array drive status")
+            if "temperature_c" in drive and (type(drive["temperature_c"]) is not int
+                                              or not number(drive["temperature_c"], 300)):
+                raise ValueError("Invalid array drive temperature")
     if "schedule" in data:
         validate_schedule_status(data["schedule"])
     if 'control' in data:
@@ -409,6 +467,9 @@ def array_snapshot(state: dict) -> dict:
     if "schedule_status" in state:
         result["schedule"] = state["schedule_status"]
     jobs = result.setdefault("jobs", {})
+    for job, latest in jobs.items():
+        if latest["status"] == "complete":
+            result.setdefault("last_success", {})[job] = latest["at"]
     result["current_jobs"] = {job: phase for job, phase in state.get("jobs", {}).items()
                               if job in ("sync", "scrub") and not state.get("backup_only")}
     for job, phase in result["current_jobs"].items():
@@ -419,6 +480,15 @@ def array_snapshot(state: dict) -> dict:
             if seconds is None and phase == "complete":
                 seconds = state.get("job_elapsed_seconds", {}).get(job)
             jobs[job] = {"status": phase, "at": at, "seconds": seconds}
+            if phase == "complete":
+                result.setdefault("last_success", {})[job] = at
+    if isinstance(state.get("array_integrity"), dict):
+        result["integrity"] = state["array_integrity"]
+    if isinstance(state.get("integrity_repair"), dict):
+        record = state["integrity_repair"]
+        result["repair"] = {"marked": len(record.get("positions", [])),
+                            **{key: record[key] for key in
+                               ("id", "at", "stage", "role", "repaired", "remaining", "files", "prior_read") if key in record}}
     if isinstance(state.get("array_coverage"), dict):
         result["coverage"] = state["array_coverage"]
     gate = state.get("pre_sync")
@@ -428,6 +498,7 @@ def array_snapshot(state: dict) -> dict:
     if isinstance(report, dict):
         samples = report.get("samples", [])
         drives = {}
+        temperatures = {}
         if not report.get("complete"):
             drives.update({row["name"]: "unknown" for row in result.get("smart", {}).get("drives", [])})
         for roles in report.get("drive_roles", []):
@@ -436,8 +507,13 @@ def array_snapshot(state: dict) -> dict:
             name = ",".join(sample["roles"])
             drives[name] = ("bad" if sample.get("critical") else "unknown" if not report.get("complete")
                             else "warning" if sample.get("warnings") else "good")
+            temperature = sample.get("metrics", {}).get("temperature")
+            if type(temperature) is int and 0 <= temperature <= 300:
+                temperatures[name] = temperature
         result["smart"] = {"at": report["at"], "complete": report["complete"],
-                           "drives": [{"name": name, "status": status} for name, status in sorted(drives.items())]}
+                           "drives": [{"name": name, "status": status,
+                                       **({"temperature_c": temperatures[name]} if name in temperatures else {})}
+                                      for name, status in sorted(drives.items())]}
     return validate_array_status(result)
 
 
@@ -601,6 +677,19 @@ class Coordinator:
                 self.docker("stop", "--timeout=120", saved["id"])
             if self.inspect(name)["State"]["Running"]:
                 raise MaintenanceError(name + " did not stop")
+
+    def verify_repair_hold(self) -> None:
+        """Attest the active three-writer hold without altering Docker state."""
+        expected = set(CONTAINERS + (OPTIONAL_CONTAINER,))
+        if (not self.state["active"] or self.state.get("cancellation") or self.state.get("restoring")
+                or set(self.container_names) != expected or set(self.state["containers"]) != expected):
+            raise MaintenanceError("Repair requires an active hold covering Sonarr, Radarr and Lidarr")
+        for name in sorted(expected):
+            row = self.inspect(name)
+            if (row["Id"] != self.state["containers"][name]["id"] or row["State"]["Running"]
+                    or row.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no"):
+                raise MaintenanceError(name + " is not verified stopped with restarts disabled")
+        os.sync()
 
     def run_job(self, job: str) -> None:
         """Run the existing script synchronously; failed/interrupted jobs hold apps."""
@@ -1072,6 +1161,11 @@ class RemoteCoordinator(Coordinator):
             LOG.warning("Invalid SnapRAID status configuration; using default configuration")
             self.snapraid_config = ""
         self.snapraid_status_timeout = connection.get("snapraid_status_timeout_seconds", 120)
+        self.automatic_snapraid_repair = connection.get("automatic_snapraid_repair", True)
+        self.snapraid_repair_exclusive_writers = connection.get("snapraid_repair_exclusive_writers", False)
+        if any(type(value) is not bool for value in
+               (self.automatic_snapraid_repair, self.snapraid_repair_exclusive_writers)):
+            raise MaintenanceError("SnapRAID repair settings must be booleans")
         if type(self.snapraid_status_timeout) is not int or not 10 <= self.snapraid_status_timeout <= 600:
             LOG.warning("Invalid SnapRAID status timeout; using 120 seconds (allowed: 10-600)")
             self.snapraid_status_timeout = 120
@@ -1166,6 +1260,7 @@ class RemoteCoordinator(Coordinator):
                     "to their original running states (previously running apps restarted).\n"
                     + self.state.get("scrub_policy_detail", "")
                     + self.completion_times("sync", "scrub", "media_backup")
+                    + (("\nIntegrity repair: " + self.integrity_summary()) if not self.state.get("backup_only") else "")
                     + (("\nUSB verification: " if self.state.get('operation') == 'verify' else "\nUSB backup: ") + self.state['backup_result'] if 'backup_result' in self.state else "")
                     + ("\nProduction array: healthy after required checks" if 'media_backup' in self.state['jobs'] and self.state.get('array_checks_v1') else "")
                     + ("\nTotal maintenance: " + elapsed_time(max(0, int(time.time()-self.state['started_at']))) if 'media_backup' in self.state['jobs'] and 'started_at' in self.state else ""), status=True)
@@ -1189,7 +1284,16 @@ class RemoteCoordinator(Coordinator):
         observed = getattr(self, "_guarded_observations", {}).pop(job, None)
         self.status_snapshot = observed or read_snapraid_status(self.status_config(), self.snapraid_status_timeout)
         percent = self.status_snapshot.unscrubbed_percent()
-        self.state["array_coverage"] = {"at": time.time(), "unscrubbed_percent": percent}
+        observed_at = time.time()
+        self.state["array_coverage"] = {"at": observed_at, "unscrubbed_percent": percent}
+        oldest_days = self.status_snapshot.oldest_scrub_days()
+        if oldest_days is not None:
+            self.state["array_coverage"]["oldest_days"] = oldest_days
+        self.state["array_integrity"] = {
+            **self.state.get("snapraid_status", {}).get("integrity", {}),
+            **self.state.get("array_integrity", {}), "at": observed_at,
+            "bad_positions": self.status_snapshot.bad_position_count(),
+        }
         policy = self.state["scrub_policy"]
         problem = percent is None
         new_problem = problem and not policy.get("status_problem", False)
@@ -1322,6 +1426,8 @@ class RemoteCoordinator(Coordinator):
         message = (f"Session {self.state['date']} / {self.state['session']}\n"
                    + phases + "\n" + reason + "\n" + apps + "\n"
                    "Maintenance hold active; automatic restart withheld.\n"
+                   + ("Integrity repair: " + self.integrity_summary() + "\n"
+                      if self.state.get("integrity_repair") else "")
                    + ("Coordinator log: " + failure["log"] + "\n" if failure.get("log") else "") +
                    "On OMV: inspect job logs and fix the cause. Once no SnapRAID/guarded jobs "
                    "are running, authorize retry:\n"
@@ -1334,6 +1440,8 @@ class RemoteCoordinator(Coordinator):
         self.notify("pre_sync_blocked:" + str(self.state.get("pre_sync_attempts", 0)),
                     "CRITICAL: SnapRAID sync/scrub BLOCKED",
                     result["reason"] + "\n" + diff_summary(result.get("counts"))
+                    + ("\nIntegrity repair: " + self.integrity_summary()
+                       if self.state.get("integrity_repair") else "")
                     + ("\nCoordinator log: " + self.state["job_failure"]["log"]
                        if self.state.get("job_failure", {}).get("log") else "")
                     + "\nSonarr/Radarr remain stopped. Review OMV guarded logs and fix the cause. "
@@ -1452,6 +1560,7 @@ class RemoteCoordinator(Coordinator):
             if (not isinstance(data, dict) or data.get("session") != session
                     or type(data.get("active")) is not bool or data.get("ok") is not True
                     or (action == "cancel_finish" and data.get("cancelled") is not True)
+                    or (action == "verify_repair_hold" and data.get("repair_hold") is not True)
                     or (action not in ("status", "cancel_request") and not action.startswith(("backup_status:", "array_status:")) and data["active"] != (action not in ("finish", "cancel_finish")))):
                 raise ValueError("invalid agent acknowledgement")
             return data
@@ -1580,8 +1689,92 @@ class RemoteCoordinator(Coordinator):
         audit = getattr(workflow, 'audit', None)
         if audit and audit.path:
             failure['log'] = str(audit.path)
+        self.observe_integrity_repair(workflow)
+        observation = getattr(workflow, 'status_observation', None)
+        if observation is not None:
+            at, text = observation
+            bad = SnapraidStatus(text, complete=True).bad_position_count()
+            if bad:
+                self.state["array_integrity"] = {
+                    **self.state.get("snapraid_status", {}).get("integrity", {}),
+                    **self.state.get("array_integrity", {}), "at": at, "bad_positions": bad,
+                }
         self.state['job_failure'] = failure
         return failure
+
+    def observe_integrity_repair(self, workflow) -> None:
+        """Keep the authoritative private ledger and bounded publication separate."""
+        record = getattr(workflow, 'repair_result', None)
+        if record is not None:
+            self.state['integrity_repair'] = dict(record)
+
+    def publish_integrity_transition(self, workflow) -> None:
+        """Publish stage transitions without granting or aborting an array write."""
+        self.observe_integrity_repair(workflow)
+        try:
+            self.save()
+            self.publish_array()
+        except (OSError, ValueError, TypeError):
+            LOG.warning('Integrity stage publication unavailable; private incident ledger retained')
+
+    def integrity_summary(self) -> str:
+        """Describe only scope and verified results from this session."""
+        repair = self.state.get('integrity_repair', {})
+        if not repair or (repair.get('session') != self.state.get('session')
+                          and repair.get('stage') in ('verified', 'resolved')):
+            return 'Not needed'
+        if repair.get('stage') == 'verified':
+            if repair.get('prior_read') and repair['repaired'] == 0:
+                return (f"Transient read error on {repair['role']}; reread verified; no repair performed. "
+                        f"Review drive and cable health. Incident {repair['id']}.")
+            return (f"Verified {repair['repaired']} positions on {repair['role']}; "
+                    f"{repair['files']} data files, 0 recorded positions remain. Incident {repair['id']}."
+                    + (" Earlier read error; review drive and cable health." if repair.get('prior_read') else ""))
+        if repair.get('stage') == 'resolved':
+            return 'Previous hold cleared by the operator'
+        return f"Blocked; inspect the private OMV integrity ledger. Incident {repair['id']}."
+
+    def resolve_integrity(self) -> None:
+        """Acknowledge a held incident only after positively clean array evidence."""
+        from contextlib import ExitStack
+        from maintenance_cancel import assert_workers_stopped, production_health
+        from media_backup_common import ACTIVE_LOCK_FDS
+        from media_backup_control import backup_lock
+        from snapraid_guarded import Workflow, managed_installation
+
+        if (not managed_installation() or not self.state or not self.state.get('active')
+                or self.state.get('restoring') or self.state.get('cancellation')):
+            raise MaintenanceError('Integrity resolution requires an active registered maintenance hold')
+        with ExitStack() as locks:
+            locks.enter_context(backup_lock())
+            journal_fd = self.journal_fd
+            ACTIVE_LOCK_FDS.add(journal_fd)
+            locks.callback(ACTIVE_LOCK_FDS.discard, journal_fd)
+            workflow = locks.enter_context(Workflow(status_timeout=self.snapraid_status_timeout,
+                                                    diff_timeout=self.diff_timeout))
+            workflow.writer_lock()
+            assert_workers_stopped(self.state)
+            if self.snapraid_repair_exclusive_writers:
+                self.remote('verify_repair_hold')
+            else:
+                self.remote('hold')
+            records = workflow.integrity_records()
+            pending = [record for record in records if record['stage'] not in ('verified', 'resolved')]
+            sync_pending = workflow.sync_intent()
+            if not pending and not sync_pending:
+                raise MaintenanceError('There is no unresolved integrity hold')
+            production_health(self, workflow)
+            if workflow.status() != 'ok' or workflow.diff()['state'] != 'equal':
+                raise MaintenanceError('Integrity resolution requires synchronized status and a clean diff')
+            for record in pending:
+                record.update(stage='resolved', resolved_at=time.time(), reason='Operator verified clean array')
+            if pending:
+                workflow.save_integrity(records)
+                self.observe_integrity_repair(workflow)
+            if sync_pending:
+                workflow.sync_intent(False)
+            self.save()
+        self.publish_array()
 
     def execute_job(self, path: Path, job: str, options: dict):
         """Use the exact packaged wrappers' shared in-process engine after its gate."""
@@ -1600,6 +1793,13 @@ class RemoteCoordinator(Coordinator):
             self._guarded_observations = {}
         self.status_snapshot = SnapraidStatus(workflow.status_text or "", complete=True)
         self._guarded_observations[job] = self.status_snapshot
+        self.observe_integrity_repair(workflow)
+        observed_at = time.time()
+        self.state["array_integrity"] = {
+            "at": observed_at, "registered_at": observed_at,
+            "bad_positions": self.status_snapshot.bad_position_count(),
+            "parity_levels": len({row["name"].split(":")[0] for row in workflow.config["layout"]["parity"]}),
+        }
         return subprocess.CompletedProcess([str(path)], 0)
 
     def run_job(self, job: str) -> None:
@@ -1612,6 +1812,18 @@ class RemoteCoordinator(Coordinator):
             if managed and getattr(self, "_guarded_workflow", None) is None:
                 workflow = Workflow(status_timeout=self.snapraid_status_timeout, diff_timeout=self.diff_timeout)
                 workflow.config['max_changed_percent'] = self.state.get('diff_max_changed_percent', self.diff_percent)
+                if self.automatic_snapraid_repair and self.snapraid_repair_exclusive_writers:
+                    from media_backup_common import ACTIVE_LOCK_FDS
+                    from media_backup_control import backup_lock
+                    journal_fd = getattr(self, 'journal_fd', None)
+                    if journal_fd is None:
+                        raise MaintenanceError('Automatic repair requires the held OMV journal lock')
+                    workflow.stack.enter_context(backup_lock())
+                    ACTIVE_LOCK_FDS.add(journal_fd)
+                    workflow.stack.callback(ACTIVE_LOCK_FDS.discard, journal_fd)
+                    workflow.repair_session = self.state['session']
+                    workflow.verify_repair_writers = lambda: self.remote('verify_repair_hold')
+                    workflow.publish_repair = self.publish_integrity_transition
                 workflow.__enter__()
                 self._guarded_workflow = workflow
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -1638,6 +1850,7 @@ class RemoteCoordinator(Coordinator):
                 code = 0
                 try:
                     workflow.check_sync()
+                    self.observe_integrity_repair(workflow)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     LOG.error("Bundled pre-sync gate failed: %s", error)
                     code = 1
@@ -1825,6 +2038,12 @@ class RemoteCoordinator(Coordinator):
                 check_branches(self.state['media_backup_config'])
             self.ensure_smart_health()
             self.publish_backup()
+            from snapraid_guarded import ARRAY_DIRECTORY, LOCK, Workflow, guarded_lock, managed_installation
+            if managed_installation():
+                if 'media_backup' not in self.state['jobs']:
+                    locks.enter_context(array_job_lock(ARRAY_DIRECTORY))
+                locks.enter_context(guarded_lock(LOCK))
+                Workflow().require_no_integrity_hold()
             self.remote("finish")
             self.state.update(active=False, finished_at=time.time(), detail=("Maintenance complete; Docker host confirmed restoration"
                               + ("; USB backup failed" if self.state.get('backup_result') == 'failed' else "")))
@@ -1945,7 +2164,7 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
         except (ValueError, TypeError, KeyError) as exc:
             raise MaintenanceError('Invalid backup status payload') from exc
         words[0] = 'backup_status'
-    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "array_status", "hold", "failed", "finish", "status", "cancel_finish", "cancel_request")
+    if (len(words) != 2 or words[0] not in ("check", "begin", "sync", "scrub", "media_backup", "backup_status", "array_status", "hold", "failed", "finish", "status", "cancel_finish", "cancel_request", "verify_repair_hold")
             or not re.fullmatch(r"[0-9a-f]{32}", words[1])):
         raise MaintenanceError("Invalid restricted maintenance request")
     action, session = words
@@ -1968,6 +2187,9 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
             return {'ok': True, 'session': session, 'active': bool(agent.state and agent.state['active'])}
         if not agent.state or agent.state.get("session") != session or agent.state.get("role") != "docker":
             raise MaintenanceError("Maintenance session mismatch; preserve both hosts' recovery state")
+        if action == "verify_repair_hold":
+            agent.verify_repair_hold()
+            return {"ok": True, "session": session, "active": True, "repair_hold": True}
         if action == 'array_status':
             agent.state['snapraid'] = array
             agent.save()
@@ -2053,7 +2275,7 @@ def main() -> int:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)
             return 1
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tick", "status", "retry", "cancel", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
+    parser.add_argument("command", choices=("tick", "status", "retry", "cancel", "resolve-integrity", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
         "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
         "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
@@ -2201,6 +2423,11 @@ def main() -> int:
                 from maintenance_cancel import cancel_session
                 cancel_session(coordinator)
                 print('Maintenance cancelled; original application states restored')
+            elif args.command == 'resolve-integrity':
+                if not args.confirm_jobs_stopped:
+                    parser.error('resolve-integrity requires --confirm-jobs-stopped after manual recovery')
+                coordinator.resolve_integrity()
+                print('Integrity hold resolved; use explicit maintenance retry to resume jobs')
             elif args.command == "retry":
                 if not args.confirm_jobs_stopped:
                     parser.error("retry requires --confirm-jobs-stopped after checking actual host processes")

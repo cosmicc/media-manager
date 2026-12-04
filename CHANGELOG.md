@@ -7,16 +7,25 @@ notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
 ### Added
 
-- None.
+- Guarded automatic SnapRAID repair for the verified OMV Extras `12.3-1`
+  executable and a confirmed exclusive Sonarr, Radarr and Lidarr writer set.
+- Private incident records, recovery metadata copies, and explicit hold
+  resolution after a verified recovery.
+- SnapRAID Recovery Readiness dashboard with cached observations, scrub coverage,
+  configured parity levels, repair evidence, and separate last-successful job dates.
 
 ### Changed
 
 - SnapRAID SMART Pushover reports list only disks with issues; complete healthy
   reports use one “All disks passed SMART tests.” summary.
+- Maintenance reports distinguish verified writes, a diagnostic reread, and
+  unresolved integrity incidents.
 
 ### Fixed
 
 - Preserve incomplete SMART diagnostics without reporting an all-disks pass.
+- Keep interrupted syncs and reserved or unverified repairs from opening a new
+  automatic write after restart, retry, cancellation, or schedule rollover.
 
 ## 4.7 - 12.03.2026
 

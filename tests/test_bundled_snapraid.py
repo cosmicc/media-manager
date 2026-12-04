@@ -24,6 +24,69 @@ from torrent_guard_array import CommandResult, evaluate_pre_sync
 import test_maintenance_install as host
 
 
+class RepairEvidenceTests(unittest.TestCase):
+    """Structured evidence captured from the OMV Extras 12.3-1 binary."""
+
+    def test_status_requires_agreement_on_positions_and_committed_parity(self):
+        text = ('No sync is in progress.\nDANGER! In the array there are 1 errors!\n'
+                'They are from block 0 to 0, specifically at blocks: 0')
+        summary = {'has_unsynced': '0', 'has_rehash': '0', 'has_bad': '1:0:0'}
+        self.assertEqual(guarded.repairable_status(text, summary, 0), frozenset({0}))
+        for changed in ({'has_unsynced': '1'}, {'has_rehash': '1'}, {'has_bad': '1:1:1'}, {'exit': 'bad'}):
+            with self.subTest(changed=changed), self.assertRaises(guarded.GuardedError):
+                guarded.repairable_status(text, {**summary, **changed}, 0)
+        with self.assertRaises(guarded.GuardedError):
+            guarded.repairable_status(text.replace('No sync is in progress.', ''), summary, 0)
+
+    def test_read_only_check_and_fix_agree_with_attributed_scope(self):
+        positions = frozenset({0})
+        for role, token, error, fixed in (
+            ('d1', r'fixture\dgenerated.bin',
+             r'error:0:d1:fixture\dgenerated.bin: Data error at position 0, diff bits 68/128',
+             r'fixed:0:d1:fixture\dgenerated.bin: Fixed data error at position 0'),
+            ('parity', '', 'parity_error:0:parity: Data error, diff bits 1/2097152',
+             'parity_fixed:0:parity: Fixed data error'),
+        ):
+            check = ['version:none', 'command:check', error, 'summary:error:1',
+                     'summary:error_unrecoverable:0', 'summary:exit:recoverable',
+                     'msg:fatal: WARNING! There are errors!']
+            fix = ['version:none', 'command:fix', error, fixed, 'summary:error:1',
+                   'summary:error_recovered:1', 'summary:error_unrecoverable:0', 'summary:exit:recovered']
+            if token:
+                check.append(f'status:recoverable:{role}:{token}')
+                fix.append(f'status:recovered:{role}:{token}')
+            for lines, operation, code in ((check, 'check', 1), (fix, 'fix', 0)):
+                with self.subTest(role=role, operation=operation):
+                    self.assertEqual(guarded.repair_evidence(lines, operation, code, positions, 'none'),
+                                     frozenset({(0, role, token)}))
+                    with self.assertRaises(guarded.GuardedError):
+                        guarded.repair_evidence(lines + ['summary:error:0'], operation, code, positions, 'none')
+                    with self.assertRaises(guarded.GuardedError):
+                        guarded.repair_evidence(lines[:-2], operation, code, positions, 'none')
+
+    def test_verification_refuses_incomplete_or_recurring_errors(self):
+        clean = ['version:none', 'command:scrub', 'summary:error_file:0', 'summary:error_io:0',
+                 'summary:error_data:0', 'summary:exit:ok']
+        positions = frozenset({0})
+        self.assertEqual(guarded.repair_evidence(clean, 'scrub', 0, positions, 'none'), frozenset())
+        for lines in (clean[:-1], clean + ['parity_error:0:parity: Read EIO error'],
+                      clean + ['status:unrecoverable:d1:file']):
+            with self.assertRaises(guarded.GuardedError):
+                guarded.repair_evidence(lines, 'scrub', 0, positions, 'none')
+
+    def test_only_one_attributed_read_error_can_authorize_a_diagnostic_reread(self):
+        event = 'error:7:d1:file: Read EIO error at position 0. Input/output error'
+        report = ['version:none', 'command:scrub', event,
+                  "msg:error: Input/Output error in file '/fixture/file' at position '0'",
+                  'summary:error_file:0', 'summary:error_io:1', 'summary:error_data:0', 'summary:exit:error']
+        self.assertEqual(guarded.repair_evidence(report, 'scrub', 1, frozenset({7}), 'none',
+                                                detection=True, isolated_read=True), {(7, 'd1', 'file')})
+        for changes in ([line.replace('Read EIO', 'Write EIO') for line in report], report + [event]):
+            with self.assertRaises(guarded.GuardedError):
+                guarded.repair_evidence(changes, 'scrub', 1, frozenset({7}), 'none',
+                                        detection=True, isolated_read=True)
+
+
 FAKE_SNAPRAID = '''#!/usr/bin/env python3
 import json,os,sys
 from pathlib import Path
@@ -42,6 +105,7 @@ detail=Path(args[args.index('-l')+1]); summary={'exit':'ok'}; code=0
 if operation=='status':
  if os.environ.get('FIXTURE_BAD_STATUS'):
   print('DANGER! In the array there are 2 errors!')
+  print('They are from block 0 to 2, specifically at blocks: 0 2')
  else:
   print('No sync is in progress.')
   print('The '+('5' if any(row['operation']=='scrub' for row in previous) else '40')+'% of the array is not scrubbed.')
@@ -166,6 +230,63 @@ class WorkflowFixture(unittest.TestCase):
 class WorkflowTests(WorkflowFixture):
     """Verify exact operation order, final gates and independent entry-point safety."""
 
+    def test_interrupted_fix_reservation_blocks_new_work_after_restart(self):
+        with guarded.Workflow(self.config) as workflow:
+            workflow.verify_repair_writers = Mock()
+            workflow.repair_session = 'a' * 32
+            workflow.writer_lock()
+            def status():
+                workflow.status_observation = (1, 'No sync is in progress.\n'
+                                               'DANGER! In the array there are 1 errors!\n'
+                                               'They are from block 0 to 0, specifically at blocks: 0')
+                workflow.status_summary = {'has_unsynced': '0', 'has_rehash': '0', 'has_bad': '1:0:0'}
+                raise guarded.BadPositions('Status has BAD blocks')
+
+            proof = frozenset({(0, 'data1', 'fixture.bin')})
+            with (patch.object(workflow, 'status', side_effect=status),
+                  patch.object(workflow, 'diff', return_value={'state': 'equal'}),
+                  patch.object(workflow, 'repair_hardware', return_value={'data1': 'stable-fixture'}),
+                  patch.object(workflow, 'copy_recovery_metadata'),
+                  patch.object(guarded, 'omv_repair_log_version', return_value='none'),
+                  patch.object(workflow, 'repair_command', side_effect=[proof, KeyboardInterrupt]) as commands):
+                with self.assertRaises(KeyboardInterrupt):
+                    workflow.check_sync()
+                self.assertEqual([call.args[0] for call in commands.call_args_list], ['check', 'fix'])
+            incident, = workflow.integrity_records()
+            self.assertEqual(incident['stage'], 'reserved')
+            self.assertEqual(incident['positions'], [0])
+        with guarded.Workflow(self.config) as restarted:
+            with self.assertRaisesRegex(guarded.GuardedError, 'Unresolved SnapRAID integrity incident'):
+                restarted.sync()
+        self.assertEqual(self.operations(), [])
+
+    def test_failed_verification_keeps_reserved_write_and_blocks_retry(self):
+        with guarded.Workflow(self.config) as workflow:
+            workflow.verify_repair_writers = Mock()
+            workflow.repair_session = 'a' * 32
+            workflow.writer_lock()
+            def status():
+                workflow.status_observation = (1, 'No sync is in progress.\n'
+                                               'DANGER! In the array there are 1 errors!\n'
+                                               'They are at blocks: 0')
+                workflow.status_summary = {'has_unsynced': '0', 'has_rehash': '0', 'has_bad': '1:0:0'}
+                raise guarded.BadPositions('Status has BAD blocks')
+
+            proof = frozenset({(0, 'data1', 'fixture.bin')})
+            with (patch.object(workflow, 'status', side_effect=status),
+                  patch.object(workflow, 'diff', return_value={'state': 'equal'}),
+                  patch.object(workflow, 'repair_hardware', return_value={'data1': 'stable-fixture'}),
+                  patch.object(workflow, 'copy_recovery_metadata'),
+                  patch.object(guarded, 'omv_repair_log_version', return_value='none'),
+                  patch.object(workflow, 'repair_command',
+                               side_effect=[proof, proof, guarded.GuardedError('Verification incomplete')])):
+                with self.assertRaisesRegex(guarded.GuardedError, 'Verification incomplete'):
+                    workflow.check_sync()
+            self.assertEqual(workflow.integrity_records()[-1]['stage'], 'verifying')
+            self.assertNotIn('repaired', workflow.integrity_records()[-1])
+            with self.assertRaisesRegex(guarded.GuardedError, 'Unresolved SnapRAID integrity incident'):
+                workflow.check_sync()
+
     def test_combined_workflow_has_seven_calls_and_children_inherit_both_locks(self):
         with guarded.Workflow(self.config) as workflow:
             report = workflow.check_sync()
@@ -271,6 +392,15 @@ class WorkflowTests(WorkflowFixture):
 
 class CoordinatorWorkflowTests(WorkflowFixture):
     """Run the real coordinator against the shared engine and disposable SnapRAID."""
+
+    def test_bad_status_keeps_sync_held_and_projects_observed_count(self):
+        with patch.dict(os.environ, FIXTURE_BAD_STATUS='1'):
+            with self.assertRaises(maintenance.ArrayHold):
+                self.controller.tick(datetime(2026, 12, 1, 2, 1, tzinfo=maintenance.ZONE))
+        snapshot = maintenance.array_snapshot(self.controller.state)
+        self.assertEqual(snapshot['integrity']['bad_positions'], 2)
+        self.assertEqual(snapshot['current_jobs']['sync'], 'failed')
+        self.assertEqual(self.operations(), ['status'])
 
     def setUp(self):
         super().setUp()

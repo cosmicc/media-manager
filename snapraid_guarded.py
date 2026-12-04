@@ -7,6 +7,7 @@ parity/content writes. No cached report is accepted as permission for a new job.
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 from zoneinfo import ZoneInfo
 
 SETTINGS = Path('/etc/media-manager-snapraid.json')
@@ -29,10 +31,186 @@ WRAPPER_MARKER = '# media-manager bundled SnapRAID wrapper v1'
 DIFF_KEYS = ('equal', 'added', 'removed', 'updated', 'moved', 'copied', 'restored', 'relocated')
 DEFAULT_LIMITS = dict(added=250, removed=50, updated=100, moved=100,
                       copied=250, restored=50, relocated=250)
+BAD_COUNT = re.compile(r'DANGER! In the array there are ([1-9][0-9]{0,11}) errors!')
+BAD_POSITION_LIST = re.compile(
+    r'(?:They are at blocks:|They are from block ([0-9]{1,20}) to ([0-9]{1,20}), specifically at blocks:) (.+)')
+# Public OMV Extras AMD64 snapraid_12.3-1 package. This build emits version:none
+# and uses 12.3 terminal summaries. Unknown vnone builds cannot use this parser.
+OMV_12_3_SHA256 = '6a153747725be55bc0053c3a5d75852349dd65ee351570c604359bdd0a39ffe1'
+REPAIR_WINDOW = 30 * 86400
+STORAGE_FAULT = re.compile(
+    r'I/O error|medium error|uncorrectable|hard resetting link|link is down|'
+    r'failed command:|timed out|device offline|USB disconnect|XFS.*(?:shutdown|corrupt|error)|'
+    r'blk_update_request|Buffer I/O|messages? (?:dropped|lost)|callbacks suppressed', re.I)
+
+
+def marked_positions(lines: list[str], count: int, limit: int = 32) -> frozenset[int] | None:
+    """Validate bounded distinct positions from SnapRAID 12.3 and 15.2 status.
+
+    A valid list describes scope only. It contains no device attribution or
+    evidence that any of the positions can be repaired safely.
+    """
+    if not 1 <= count <= limit <= 32:
+        return None
+    listings = [match for line in lines if (match := BAD_POSITION_LIST.fullmatch(line))]
+    if len(listings) != 1:
+        return None
+    listing = listings[0]
+    positions = set()
+    last = -1
+    for entry in listing[3].split():
+        match = re.fullmatch(r'(0|[1-9][0-9]{0,19})(?:-(0|[1-9][0-9]{0,19}))?', entry)
+        if not match:
+            return None
+        start, end = int(match[1]), int(match[2] or match[1])
+        if start <= last or end < start or end >= 2**64 or end - start + 1 > count - len(positions):
+            return None
+        positions.update(range(start, end + 1))
+        last = end
+    if len(positions) != count:
+        return None
+    if listing[1] is not None and (min(positions) != int(listing[1]) or max(positions) != int(listing[2])):
+        return None
+    return frozenset(positions)
+
+
+def omv_repair_log_version(binary: Path) -> str:
+    """Authenticate the known packaged dialect from the actual executable bytes."""
+    descriptor = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, 'rb') as stream:
+        observed = os.fstat(stream.fileno())
+        require(stat.S_ISREG(observed.st_mode) and observed.st_uid == 0
+                and not observed.st_mode & 0o022 and 0 < observed.st_size <= 16 * 1024**2,
+                'Unsafe SnapRAID executable for repair assessment')
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        require(digest == OMV_12_3_SHA256, 'SnapRAID executable does not match a validated repair build')
+    return 'none'
+
+
+def repairable_status(text: str, summary: dict[str, str], code: int) -> frozenset[int]:
+    """Cross-check marked positions and clean parity state for the 12.3 dialect."""
+    require(code == 0, 'Cannot assess repair from a failed status command')
+    lines = text.splitlines()
+    counts = [int(match[1]) for line in lines if (match := BAD_COUNT.fullmatch(line))]
+    require(len(counts) == 1 and lines.count('No sync is in progress.') == 1
+            and 'No error detected.' not in lines and not any(
+                line.startswith('WARNING! The array is NOT fully synced') for line in lines),
+            'Repair status did not establish the committed parity state')
+    positions = marked_positions(lines, counts[0])
+    require(positions is not None, 'Repair status did not enumerate bounded distinct positions')
+    require(summary.get('has_unsynced') == '0' and summary.get('has_rehash') == '0'
+            and summary.get('has_bad') == f'{len(positions)}:{min(positions)}:{max(positions)}'
+            and 'exit' not in summary, 'Repair status disagrees with the validated 12.3 summaries')
+    return positions
+
+
+def repair_evidence(lines: list[str], operation: str, code: int, positions: frozenset[int],
+                    expected_version: str, *, detection=False, isolated_read=False) -> frozenset[tuple[int, str, str]]:
+    """Classify the 12.3 repair dialect without treating escaped names as paths.
+
+    Attributed entries are (logical position, logical drive, opaque file token).
+    The empty token denotes parity. Classification is evidence, not permission
+    to write; callers must separately prove scope, quiescence and array health.
+    """
+    require(operation in ('check', 'fix', 'scrub') and expected_version in ('12.3', 'none'),
+            'Unsupported repair log dialect')
+    require(1 <= len(positions) <= 32 and len(lines) <= 250000, 'Repair evidence exceeds scope bounds')
+    summaries = {}
+    errors, fixed, files = set(), set(), set()
+    versions, commands = [], []
+    fatal = []
+    for line in lines:
+        require(len(line) <= 65536 and all(c.isprintable() or c == '\t' for c in line),
+                'Invalid or oversized repair log line')
+        fields = line.split(':')
+        tag = fields[0]
+        if tag == 'version':
+            versions.append(fields[1:])
+        elif tag == 'command':
+            commands.append(fields[1:])
+        elif tag == 'summary':
+            require(len(fields) == 3 and fields[1] not in summaries, 'Malformed or duplicate repair summary')
+            summaries[fields[1]] = fields[2]
+        elif tag in ('error', 'parity_error', 'fixed', 'parity_fixed'):
+            is_fix = tag in ('fixed', 'parity_fixed')
+            parity = tag.startswith('parity_')
+            require(len(fields) == (4 if parity else 5), 'Malformed repair event')
+            _, position, role, *payload = fields
+            require(re.fullmatch(r'[0-9]{1,20}', position) and int(position) in positions
+                    and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', role), 'Repair event outside marked positions')
+            token = '' if parity else payload[0]
+            expression = ((r' Fixed data error' if parity else r' Fixed data error at position [0-9]+') if is_fix
+                          else (r' Data error, diff bits [0-9]+/[0-9]+' if parity
+                                else r' Data error at position [0-9]+, diff bits [0-9]+/[0-9]+'))
+            if isolated_read and not is_fix:
+                expression = (r' Read EIO error\. Input/output error' if parity else
+                              r' Read EIO error at position [0-9]+\. Input/output error')
+            require((parity or re.fullmatch(r'(?:[^\\]|\\[\\dnr])+', token))
+                    and re.fullmatch(expression, payload[-1]),
+                    'Repair log contains I/O, file change or unsupported damage')
+            target = fixed if is_fix else errors
+            entry = (int(position), role, token)
+            require(entry not in target, 'Duplicate repair log event')
+            target.add(entry)
+        elif tag == 'status':
+            require(len(fields) == 4 and fields[1] == ('recoverable' if operation == 'check' else 'recovered'),
+                    'Unexpected repair file result')
+            require(tuple(fields[2:]) not in files, 'Duplicate repair file result')
+            files.add(tuple(fields[2:]))
+        elif tag == 'msg' and fields[1:2] == ['fatal']:
+            fatal.append(line)
+        elif tag == 'msg' and fields[1:2] == ['error']:
+            diagnostic = (r"msg:error: Input/Output error in (?:file|parity) '.+' at position '[0-9]+'"
+                          if isolated_read else
+                          r"msg:error: Data error in file '.+' at position '[0-9]+', diff bits [0-9]+/[0-9]+")
+            require(detection and re.fullmatch(diagnostic, line),
+                'Unexpected repair error diagnostic')
+        elif (tag.startswith(('error', 'parity_error', 'recover_', 'unrecoverable', 'collision', 'hash_'))
+              or tag.endswith(('_fixed', '_error'))):
+            raise GuardedError('Unrecognized or unsafe repair event')
+
+    require(versions == [[expected_version]] and commands == [[operation]], 'Wrong repair log version or command')
+    if operation == 'scrub':
+        if detection:
+            expected_errors = {'error_file': '0', 'error_io': '0',
+                               'error_data': str(len(errors)), 'exit': 'error'}
+            if isolated_read:
+                require(len(positions) == 1, 'Diagnostic reread requires one isolated read error')
+                expected_errors.update(error_io='1', error_data='0')
+            require(code == 1 and not (fixed or files)
+                    and {row[0] for row in errors} == positions and len(errors) == len(positions)
+                    and len({row[1] for row in errors}) == 1
+                    and summaries == expected_errors,
+                    'Scrub did not prove eligible damage on the marked positions')
+            return frozenset(errors)
+        require(code == 0 and not (errors or fixed or files or fatal)
+                and summaries == {'error_file': '0', 'error_io': '0', 'error_data': '0', 'exit': 'ok'},
+                'Targeted verification scrub did not finish cleanly')
+        return frozenset()
+
+    require({row[0] for row in errors} == positions and len(errors) == len(positions)
+            and len({row[1] for row in errors}) == 1
+            and len({bool(row[2]) for row in errors}) == 1,
+            'Repair positions do not map to one logical drive')
+    require(files == {(role, token) for _, role, token in errors if token}, 'Repair file outcomes do not match damage')
+    expected = {'error': str(len(errors)), 'error_unrecoverable': '0'}
+    if operation == 'check':
+        expected['exit'] = 'recoverable'
+        require(code == 1 and not fixed and fatal == ['msg:fatal: WARNING! There are errors!'],
+                'Recoverability check did not establish complete recovery evidence')
+    else:
+        expected.update(error_recovered=str(len(errors)), exit='recovered')
+        require(code == 0 and not fatal and fixed == errors, 'Targeted fix did not prove every expected repair')
+    require(summaries == expected, 'Repair summary did not account for all expected outcomes')
+    return frozenset(errors)
 
 
 class GuardedError(RuntimeError):
     """An incomplete observation or failed safety check; never authorizes work."""
+
+
+class BadPositions(GuardedError):
+    """Status reported recorded bad positions."""
 
 
 def require(condition: bool, message: str) -> None:
@@ -408,6 +586,7 @@ class Workflow:
         self.stack = ExitStack()
         self.fds = []
         self.status_text = None
+        self.status_observation = None
         self.gate = None
         self.log_number = 0
         self.status_timeout = status_timeout
@@ -528,18 +707,39 @@ class Workflow:
         self.log_number += 1
         stamp = datetime.now(ZoneInfo('America/New_York')).strftime('%Y%m%d-%H%M%S')
         prefix = f'{stamp}-{os.getpid()}-{time.time_ns()}-{self.log_number}-{operation}'
-        console = LOG_DIRECTORY / (prefix + '.console.log')
-        detail = LOG_DIRECTORY / (prefix + '.detail.log')
+        directory = getattr(self, 'repair_log_directory', None) or LOG_DIRECTORY
+        console = directory / (prefix + '.console.log')
+        detail = directory / (prefix + '.detail.log')
+        self.last_detail = detail
         print(f'Starting {operation}. Console: {console}; details: {detail}', flush=True)
         from media_backup_common import ACTIVE_LOCK_FDS
         fd = os.open(console, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as output:
             options = ({'timeout': self.status_timeout} if operation == 'status' else
-                       {'timeout': self.diff_timeout} if operation == 'diff' else {})
-            result = subprocess.run([SNAPRAID, '-c', str(self.config_target), '-l', str(detail),
-                                     *arguments], stdout=output, stderr=subprocess.STDOUT,
-                                    pass_fds=tuple(sorted(set(self.fds) | ACTIVE_LOCK_FDS)),
-                                    env={**os.environ, 'LC_ALL': 'C'}, check=False, **options)
+                       {'timeout': self.diff_timeout} if operation == 'diff' else
+                       {'timeout': 3600} if operation.startswith('repair-') else {})
+            outcome = {'operation': operation, 'at': time.time()}
+            try:
+                result = subprocess.run([SNAPRAID, '-c', str(self.config_target), '-l', str(detail),
+                                         *arguments], stdout=output, stderr=subprocess.STDOUT,
+                                        pass_fds=tuple(sorted(set(self.fds) | ACTIVE_LOCK_FDS)),
+                                        env={**os.environ, 'LC_ALL': 'C'}, check=False, **options)
+                outcome['exit_code'] = result.returncode
+            except (OSError, subprocess.SubprocessError) as error:
+                outcome['failure'] = type(error).__name__
+                raise
+            finally:
+                if getattr(self, 'repair_log_directory', None):
+                    from media_backup_common import atomic_json
+                    output.flush()
+                    os.fsync(output.fileno())
+                    if detail.is_file():
+                        detail_fd = os.open(detail, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        try:
+                            os.fsync(detail_fd)
+                        finally:
+                            os.close(detail_fd)
+                    atomic_json(directory / (prefix + '.result.json'), outcome)
         raw = console.read_bytes() if operation == 'status' else b''
         require(len(raw) <= 65536, 'SnapRAID status exceeds report bound')
         text = raw.decode('utf-8')
@@ -553,17 +753,22 @@ class Workflow:
                     require(len(line) <= 65536, 'Oversized SnapRAID log line')
                     fields = line.rstrip('\n').split(':', 2)
                     if len(fields) == 3 and fields[0] == 'summary':
+                        if getattr(self, 'repair_log_directory', None):
+                            require(fields[1] not in summaries, 'Duplicate SnapRAID repair summary')
                         summaries[fields[1]] = fields[2]
         print(f'{operation} exit code: {result.returncode}', flush=True)
         return result.returncode, text.strip(), summaries
 
     def status(self) -> str:
         """Require coherent complete console/detail health before trusting parity."""
+        self.status_observation = None
         code, text, summary = self.call('status', 'status')
         require(code == 0, 'SnapRAID status failed')
+        self.status_observation = (time.time(), text)
+        self.status_summary = summary
         lines = text.splitlines()
-        require(not any(re.match(r'DANGER! In the array there are [1-9][0-9]* errors!', line)
-                        for line in lines), 'Status has BAD blocks')
+        if any(re.match(r'DANGER! In the array there are [1-9][0-9]* errors!', line) for line in lines):
+            raise BadPositions('Status has BAD blocks')
         if 'WARNING! The array is NOT fully synced.' in lines:
             state = 'unsynced'
         elif 'No sync is in progress.' in lines and 'No error detected.' in lines:
@@ -605,10 +810,316 @@ class Workflow:
         require(not total or (counts['removed'] + counts['updated']) * 100
                 < self.config['max_changed_percent'] * total, 'Removed/updated file percentage reaches limit')
 
+    def integrity_records(self) -> list[dict]:
+        """Read the private incident ledger under the existing exclusion locks."""
+        path = ARRAY_DIRECTORY / 'integrity.json'
+        try:
+            raw = private_file(path, private=True)
+        except FileNotFoundError:
+            return []
+        info = ARRAY_DIRECTORY.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+                'Unsafe integrity ledger directory')
+        records = json.loads(raw)
+        require(isinstance(records, list) and len(records) <= 512, 'Invalid integrity incident ledger')
+        for record in records:
+            require(isinstance(record, dict) and re.fullmatch(r'[a-f0-9]{32}', record.get('id', ''))
+                    and record.get('stage') in ('blocked', 'assessing', 'rereading', 'reserved', 'verifying', 'verified', 'resolved')
+                    and type(record.get('at')) in (int, float) and 0 < record['at'] < 10**11
+                    and isinstance(record.get('positions'), list)
+                    and len(record['positions']) <= 32
+                    and all(type(item) is int and 0 <= item < 2**64 for item in record['positions']),
+                    'Invalid integrity incident record')
+        return records
+
+    def save_integrity(self, records: list[dict]) -> None:
+        """Preserve each attempt before changing the array."""
+        from media_backup_common import atomic_json
+        info = ARRAY_DIRECTORY.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+                'Unsafe integrity ledger directory')
+        require(len(records) <= 512, 'Integrity history is full; preserve it for operator review')
+        atomic_json(ARRAY_DIRECTORY / 'integrity.json', records)
+        self.repair_result = records[-1]
+        publish = getattr(self, 'publish_repair', None)
+        if publish is not None:
+            publish(self)
+
+    def require_no_integrity_hold(self) -> list[dict]:
+        """Stop all guarded writing when any incident remains unresolved."""
+        records = self.integrity_records()
+        for record in reversed(records):
+            if record['stage'] not in ('verified', 'resolved'):
+                self.repair_result = record
+                raise GuardedError('Unresolved SnapRAID integrity incident ' + record['id']
+                                   + '; review saved evidence and resolve the incident')
+        require(not self.sync_intent(), 'A SnapRAID sync was interrupted or failed; resolve the integrity hold first')
+        return records
+
+    def sync_intent(self, value=None) -> bool:
+        """Keep an interrupted enabled workflow from replacing its recovery point."""
+        path = ARRAY_DIRECTORY / 'integrity-sync.json'
+        if value is not None:
+            from media_backup_common import atomic_json
+            info = ARRAY_DIRECTORY.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+                    'Unsafe integrity intent directory')
+            atomic_json(path, {'pending': value})
+            return value
+        try:
+            state = json.loads(private_file(path, private=True))
+        except FileNotFoundError:
+            return False
+        require(isinstance(state, dict) and set(state) == {'pending'} and type(state['pending']) is bool,
+                'Invalid integrity sync intent')
+        return state['pending']
+
+    def status_for_write(self, *, allow_repair=True, must_repair=False) -> str:
+        """Reconcile bad positions before allowing sync or after checksum-only scrub."""
+        records = self.require_no_integrity_hold()
+        try:
+            state = self.status()
+        except BadPositions:
+            record = {'id': uuid.uuid4().hex, 'at': time.time(), 'stage': 'blocked', 'positions': [],
+                      'session': getattr(self, 'repair_session', ''),
+                      'reason': 'SnapRAID reports recorded bad positions'}
+            records.append(record)
+            self.save_integrity(records)
+            require(allow_repair and getattr(self, 'verify_repair_writers', None) is not None,
+                    'Status has BAD blocks; automatic repair is not authorized in this workflow')
+            return self.repair_incident(records, record)
+        require(not must_repair, 'Scrub failed without a verified repairable checksum incident')
+        return state
+
+    def repair_hardware(self, session: str) -> dict[str, str]:
+        """Require all registered physical disks and known healthy hardware baselines."""
+        from torrent_guard_array import check_smart_health, read_command
+        from media_backup_common import ACTIVE_LOCK_FDS
+        descriptors = tuple(sorted(set(self.fds) | ACTIVE_LOCK_FDS))
+        kernel = read_command(['/usr/bin/journalctl', '--dmesg', '--boot', '--no-pager',
+                               '--output=short-monotonic', '--quiet'], 30,
+                              limit=16 * 1024**2, pass_fds=descriptors)
+        require(kernel.complete and kernel.code == 0 and 'Linux version ' in kernel.output
+                and not STORAGE_FAULT.search(kernel.output),
+                'Kernel storage evidence is unavailable or contains a fault; repair withheld')
+        report = check_smart_health(str(self.config_target), ARRAY_DIRECTORY, session, 30,
+                                    preflight=self.preflight, pass_fds=descriptors)
+        samples = report['samples']
+        require(report['complete'] and not report['critical'] and samples,
+                'SMART readings are incomplete or critical; repair withheld')
+        identities = {}
+        for sample in samples:
+            metrics, deltas = sample['metrics'], sample['deltas']
+            keys = ('reallocated', 'pending', 'uncorrectable', 'crc')
+            historical = {f'reallocated sectors={metrics.get("reallocated")}',
+                          f'interface CRC errors={metrics.get("crc")} (check cable/controller)'}
+            require(sample['protocol'] == 'ATA' and set(sample['warnings']) <= historical
+                    and type(metrics.get('temperature')) is int
+                    and all(type(metrics.get(key)) is int and deltas.get(key) == 0 for key in keys),
+                    'Repair requires a clean, stable SMART and transport baseline on every disk')
+            for role in sample['roles']:
+                require(role not in identities, 'Repair disk mapping is ambiguous')
+                identities[role] = sample['identity']
+        layout = self.config['layout']
+        roles = [row['name'] for row in layout['data']]
+        # The 12.3 device log does not positively attribute split parity.
+        parity = [row['name'].split(':')[0] for row in layout['parity']]
+        require(len(set(parity)) == len(parity)
+                and set(roles + parity) == set(identities)
+                and len(set(identities.values())) == len(roles) + len(parity),
+                'Repair requires unambiguous registered physical disks and unsplit parity')
+        return identities
+
+    def copy_recovery_metadata(self, directory: Path, raw: bytes) -> None:
+        """Copy consistent content files off the array before the first repair write."""
+        from media_backup_common import sync_dir
+        host_device = directory.stat().st_dev
+        require(all(Path(path).stat().st_dev != host_device for path in self.config['mounts']),
+                'Repair evidence storage must be outside registered data and parity filesystems')
+        digests, devices = set(), set()
+        with (directory / 'snapraid.conf').open('xb') as output:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+        for index, name in enumerate(self.config['layout']['content']):
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb') as source:
+                before = os.fstat(source.fileno())
+                free = os.statvfs(directory)
+                require(stat.S_ISREG(before.st_mode) and before.st_uid == 0
+                        and not before.st_mode & 0o022 and 0 < before.st_size <= 2 * 1024**3
+                        and free.f_bavail * free.f_frsize >= before.st_size + 1024**3,
+                        'Content copy is unsafe or has insufficient protected storage')
+                digest = hashlib.sha256()
+                with (directory / f'content-{index}.snapraid').open('xb') as output:
+                    remaining = before.st_size
+                    while remaining:
+                        block = source.read(min(remaining, 1024 * 1024))
+                        require(block, 'Content changed during recovery copy')
+                        digest.update(block)
+                        output.write(block)
+                        remaining -= len(block)
+                    output.flush()
+                    os.fsync(output.fileno())
+                after = os.fstat(source.fileno())
+                require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+                        (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                        'Content changed during recovery copy')
+                digests.add(digest.hexdigest())
+                devices.add(before.st_dev)
+        require(len(digests) == 1 and len(devices) >= 2,
+                'Content copies disagree or are not on independent filesystems')
+        sync_dir(directory)
+        sync_dir(directory.parent)
+
+    def repair_command(self, stage: str, args: tuple[str, ...], positions: frozenset[int],
+                       version: str) -> frozenset:
+        """Validate a bounded private structured log from a known repair command."""
+        code, _, _ = self.call('repair-' + stage, *args)
+        return repair_evidence(self.repair_log_lines(self.last_detail), args[-1], code, positions, version)
+
+    @staticmethod
+    def repair_log_lines(path: Path) -> list[str]:
+        """Read a complete, root-owned structured log within the repair bound."""
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+                    'Repair command log is unsafe')
+            raw = stream.read(16 * 1024**2 + 1)
+        require(len(raw) <= 16 * 1024**2 and raw.endswith(b'\n'), 'Repair command log is incomplete or oversized')
+        return raw.decode('utf-8').splitlines()
+
+    def repair_incident(self, records: list[dict], record: dict) -> str:
+        """Write at most one repair after independent scope and hardware checks."""
+        from media_backup_common import sync_dir
+        version = omv_repair_log_version(Path(SNAPRAID))
+        positions = repairable_status(self.status_observation[1], self.status_summary, 0)
+        config_target, raw = read_snapraid_config(Path(self.config['config']))
+        require(config_target == self.config_target, 'Repair configuration target changed')
+        record.update(stage='assessing', positions=sorted(positions), reason='Assessing targeted repair')
+        self.save_integrity(records)
+        directory = ARRAY_DIRECTORY / ('repair-' + record['id'])
+        directory.mkdir(mode=0o700)
+        sync_dir(directory.parent)
+        self.repair_log_directory = directory
+        try:
+            detection = None
+            prior_read = getattr(self, 'repair_read_error', False)
+            if getattr(self, 'repair_detection', None) is not None:
+                lines = self.repair_log_lines(self.repair_detection)
+                detection = repair_evidence(lines, 'scrub', 1, positions, version,
+                                            detection=True, isolated_read=prior_read)
+                with (directory / 'detection.detail.log').open('xb') as log:
+                    log.write(('\n'.join(lines) + '\n').encode())
+                    log.flush()
+                    os.fsync(log.fileno())
+            def gate():
+                self.preflight()
+                require(read_snapraid_config(Path(self.config['config'])) == (config_target, raw)
+                        and omv_repair_log_version(Path(SNAPRAID)) == version, 'Repair configuration or binary changed')
+                self.verify_repair_writers()
+                os.sync()
+                for path in self.config['mounts']:
+                    space = os.statvfs(path)
+                    require(space.f_bavail * space.f_frsize >= 1024**3, 'Insufficient registered array free space')
+                require(self.diff()['state'] == 'equal', 'Repair requires an unchanged array diff')
+                return self.repair_hardware(record['session'])
+
+            def marked_again():
+                try:
+                    self.status()
+                except BadPositions:
+                    require(repairable_status(self.status_observation[1], self.status_summary, 0) == positions,
+                            'Marked positions changed during repair')
+                else:
+                    raise GuardedError('Marked positions disappeared before independent repair verification')
+
+            def recent_incident(identity):
+                for previous in records[:-1]:
+                    if (time.time() - previous['at'] < REPAIR_WINDOW
+                            and (identity == previous.get('identity') or positions.intersection(previous['positions'])
+                                 or not previous['positions'] or not previous.get('identity'))):
+                        raise GuardedError('Recent or unattributed integrity incident requires operator review')
+
+            def verify_clean(identities):
+                require(gate() == identities and self.status() == 'ok'
+                        and self.status_summary.get('has_bad') == '0:0:0'
+                        and self.status_summary.get('has_unsynced') == '0'
+                        and self.status_summary.get('has_rehash') == '0',
+                        'Repair verification did not establish clean, synchronized parity')
+
+            identities = gate()
+            self.copy_recovery_metadata(directory, raw)
+            marked_again()
+            if prior_read:
+                role = next(iter(detection))[1]
+                require(role in identities, 'The read error cannot be attributed to a registered disk')
+                recent_incident(identities[role])
+                record.update(stage='rereading', role=role, identity=identities[role], prior_read=True,
+                              reason='One diagnostic reread reserved')
+                self.save_integrity(records)
+                self.verify_repair_writers()
+                require(read_snapraid_config(Path(self.config['config'])) == (config_target, raw)
+                        and omv_repair_log_version(Path(SNAPRAID)) == version,
+                        'Repair configuration or binary changed before the diagnostic reread')
+                code, _, _ = self.call('repair-reread', '-p', 'bad', 'scrub')
+                lines = self.repair_log_lines(self.last_detail)
+                if code == 0:
+                    repair_evidence(lines, 'scrub', code, positions, version)
+                    verify_clean(identities)
+                    record.update(stage='verified', repaired=0, remaining=0, files=0,
+                                  reason='Transient read error; reread verified; no repair performed',
+                                  verified_at=time.time())
+                    self.save_integrity(records)
+                    return 'ok'
+                checksum = repair_evidence(lines, 'scrub', code, positions, version, detection=True)
+                require(checksum == detection, 'Diagnostic reread changed the damage attribution')
+                require(gate() == identities, 'Hardware identity changed during diagnostic reread')
+                marked_again()
+            assessed = self.repair_command('check', ('-e', 'check'), positions, version)
+            require(detection is None or detection == assessed, 'Scrub and targeted check disagree on damage')
+            role = next(iter(assessed))[1]
+            require(role in identities, 'Repair damage cannot be attributed to a registered disk')
+            identity = identities[role]
+            recent_incident(identity)
+            require(gate() == identities, 'Repair hardware identity or baseline changed')
+            marked_again()
+            record.update(stage='reserved', identity=identity, role=role,
+                          reason='Fix attempt reserved; interrupted writes require operator review')
+            self.save_integrity(records)
+            self.verify_repair_writers()
+            require(read_snapraid_config(Path(self.config['config'])) == (config_target, raw)
+                    and omv_repair_log_version(Path(SNAPRAID)) == version,
+                    'Repair configuration or binary changed before the reserved write')
+            repaired = self.repair_command('fix', ('-e', 'fix'), positions, version)
+            require(repaired == assessed, 'Repair writes disagree with prior assessment')
+            record.update(stage='verifying', reason='Targeted fix requires independent verification')
+            self.save_integrity(records)
+            require(gate() == identities, 'Repair hardware changed before verification')
+            marked_again()
+            self.verify_repair_writers()
+            require(read_snapraid_config(Path(self.config['config'])) == (config_target, raw)
+                    and omv_repair_log_version(Path(SNAPRAID)) == version,
+                    'Repair configuration or binary changed before verification')
+            self.repair_command('verify', ('-p', 'bad', 'scrub'), positions, version)
+            verify_clean(identities)
+            record.update(stage='verified', reason='Targeted repair independently verified',
+                          repaired=len(repaired), remaining=0,
+                          files=len({token for _, _, token in repaired if token}), verified_at=time.time())
+            self.save_integrity(records)
+            return 'ok'
+        except Exception as error:
+            record['reason'] = failure_reason(error)
+            self.save_integrity(records)  # Keep the exact last stage and reserved attempt.
+            raise
+        finally:
+            self.repair_log_directory = None
+
     def check_sync(self) -> dict:
         """Run one locked pre-sync status/diff gate, retaining evidence for this job."""
         self.writer_lock()
-        self.status()
+        self.status_for_write()
         report = self.diff()
         self.thresholds()
         return report
@@ -616,6 +1127,7 @@ class Workflow:
     def sync(self) -> None:
         """Sync directly after this transaction's gate, then verify post-sync parity."""
         self.writer_lock()
+        self.require_no_integrity_hold()
         if self.gate is None:
             self.check_sync()
         self.thresholds()
@@ -623,30 +1135,51 @@ class Workflow:
         if self.status_state == 'ok' and self.gate['state'] == 'equal':
             self.post_sync_verified = True
             return
+        guarded_repair = getattr(self, 'verify_repair_writers', None) is not None
+        if guarded_repair:
+            self.sync_intent(True)
         code, _text, summary = self.call('sync', 'sync')
         require(code == 0 and summary.get('exit') == 'ok', 'Sync did not report success')
         for key in ('error_file', 'error_soft', 'error_io', 'error_data'):
             if key in summary:
                 require(summary[key].isdigit() and int(summary[key]) == 0, 'Sync reported ' + key)
         self.preflight()
+        # Even when errors are recorded, a failed or interrupted sync does not
+        # provide affirmative proof of a committed recovery point.
         require(self.status() == 'ok', 'Post-sync parity is not fully synchronized')
+        if guarded_repair:
+            self.sync_intent(False)
         self.post_sync_verified = True
 
     def scrub(self) -> None:
         """Require a fresh clean diff before scrub, then verify its final status."""
         self.writer_lock()
+        self.require_no_integrity_hold()
         # Only the same continuously locked in-process sync may supply status.
         # A standalone scrub/restart always collects its own fresh observation.
-        require(self.post_sync_verified or self.status() == 'ok', 'Cannot scrub unsynchronized parity')
+        require(self.post_sync_verified or self.status_for_write() == 'ok', 'Cannot scrub unsynchronized parity')
         self.post_sync_verified = False
         self.audit = None
         require(self.diff()['state'] == 'equal', 'Cannot scrub: file changes present')
         self.preflight()
         code, _text, summary = self.call('scrub', '-p', str(self.config['scrub_percent']),
                                          '-o', str(self.config['scrub_older_than_days']), 'scrub')
-        require(code == 0 and summary.get('exit') == 'ok', 'Scrub did not report success')
+        if code != 0 or summary.get('exit') != 'ok':
+            # Only a complete checksum-only scrub can be reconciled automatically.
+            checksum_only = (code == 1 and summary.get('exit') == 'error'
+                             and summary.get('error_file') == '0' and summary.get('error_io') == '0'
+                             and re.fullmatch(r'[1-9][0-9]{0,11}', summary.get('error_data', '')))
+            isolated_read = (code == 1 and summary == {'exit': 'error', 'error_file': '0',
+                                                        'error_io': '1', 'error_data': '0'})
+            self.repair_detection = self.last_detail if checksum_only or isolated_read else None
+            self.repair_read_error = isolated_read
+            try:
+                self.status_for_write(allow_repair=bool(checksum_only or isolated_read), must_repair=True)
+            finally:
+                self.repair_detection = None
+                self.repair_read_error = False
         self.preflight()
-        require(self.status() == 'ok', 'Post-scrub parity is not fully synchronized')
+        require(self.status_for_write() == 'ok', 'Post-scrub parity is not fully synchronized')
 
 
 def main(argv=None) -> int:

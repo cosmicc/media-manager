@@ -104,6 +104,21 @@ is best effort, independent of USB enablement, and cannot change safety decision
 Use the approved [navy/cyan palette](docs/status-palette.svg), with semantic
 SMART tints and neutral Unknown for incomplete readings. The two recovery/detail
 cards are removed from the browser; backend archival compatibility remains.
+The Recovery Readiness card reads only cached evidence and uses observation
+timestamps. Distinguish configured parity from demonstrated recovery capability,
+retain past successful job dates separately, and leave missing evidence Unknown.
+Read the dashboard guide and test stale critical, partial and older agent data.
+If the verified writer set is Sonarr, Radarr and Lidarr, keep repair attestation
+session-matched and require the enrolled identities, stopped state, disabled
+restart policy, and client flush. Attestation alone never grants write access.
+Do not infer a repair log dialect from `vnone`; match the validated executable
+digest and retain tests for the corresponding structured output.
+Before changing an integrity write gate or incident recovery, read the
+[automatic repair guide](docs/array-safety.md#enable-guarded-automatic-repair).
+Preserve the private incident ledger, recovery copies and sync intent. Require
+the live journal, USB and guarded array locks through repair verification.
+Preserve an uncertain reservation across retries and cancellation. Do not infer
+repair success from process exit, a zero bad-position count, or stale health.
 
 ## Project structure
 

@@ -225,7 +225,7 @@ timestamp results must not claim checksum verification.
 
 ## SnapRAID dashboard (v3.3)
 
-Layout order: SnapRAID results & drive health, Activity overview / Pending work,
+Layout order: SnapRAID results & drive health, Recovery Readiness, Activity overview / Pending work,
 then Storage maintenance & media backup. Deletion & retry details and Record
 recovery are removed, including their browser action handlers and archive dialog.
 The archive endpoint, automatic retirement and private evidence remain compatible.
@@ -253,6 +253,17 @@ labels as Unknown. No device paths, serials or raw error strings are published.
 Each reading keeps its observation timestamp; a new publication is not a new
 SMART check. Historical readings remain explicit; publications older than 180
 seconds are marked stale, as during a long synchronous SnapRAID job.
+
+The Recovery Readiness card uses the same cached status. A recent registered
+preflight can attest to observed mounts and identities and report the configured
+number of parity levels. That number describes configuration. Last successful
+sync and scrub timestamps survive later failed or cancelled attempts. The scrub
+bar measures array blocks scrubbed at least once as reported by SnapRAID. Oldest
+scrub age and sampled drive temperatures are displayed when available.
+Missing or partial observations leave the relevant check Unknown. A last-known
+critical observation remains visible after its timestamp ages out. The browser
+uses a 26-hour window for daily observations and eight days for weekly scrub
+recency. These display windows do not alter scheduling or recovery decisions.
 
 `array_status:BASE64 SESSION` is an additive, read-only, session-matched verb on
 the existing restricted SSH channel. The agent validates fixed keys, numeric
