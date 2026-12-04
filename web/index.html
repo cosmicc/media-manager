@@ -32,32 +32,6 @@
         class="services"
         aria-label="Service connections"
       ></section>
-      <section class="panel snapraid-panel" aria-labelledby="snapraid-title">
-        <div class="section-head"><h2 id="snapraid-title">SnapRAID results &amp; drive health</h2>
-          <span id="snapraid-state" role="status">Waiting for OMV</span></div>
-        <div class="maintenance-controls">
-          <button id="cancel-maintenance" type="button" hidden>Cancel Maintenance</button>
-          <p id="cancel-maintenance-status" class="note" role="status"></p>
-        </div>
-        <p id="snapraid-observed" class="note">Cached scheduled observations</p>
-        <dl id="snapraid-metrics" class="backup-metrics"></dl>
-        <p id="snapraid-smart" class="note"></p>
-        <div id="snapraid-drives" class="snapraid-drives"></div>
-      </section>
-      <section class="panel snapraid-panel" aria-labelledby="readiness-title">
-        <div class="section-head">
-          <h2 id="readiness-title">SnapRAID Recovery Readiness</h2>
-          <strong id="readiness-state" role="status">Unknown</strong>
-        </div>
-        <p id="readiness-reason" class="note"></p>
-        <dl id="readiness-metrics" class="backup-metrics"></dl>
-        <div class="readiness-coverage">
-          <label for="readiness-progress">Scrub coverage</label>
-          <p id="readiness-coverage" class="note">Unknown</p>
-          <progress id="readiness-progress" max="100" hidden></progress>
-        </div>
-        <ul id="readiness-checks" class="readiness-checks"></ul>
-      </section>
       <div class="main-grid">
         <section class="panel activity-panel">
           <div class="section-head">
@@ -106,6 +80,35 @@
           <div id="torrent-states" class="note"></div>
         </section>
       </div>
+      <section class="panel snapraid-panel" aria-labelledby="snapraid-title">
+        <div class="section-head"><h2 id="snapraid-title">SnapRAID results &amp; drive health</h2>
+          <span id="snapraid-state" role="status">Waiting for OMV</span></div>
+        <div class="maintenance-controls">
+          <button id="cancel-maintenance" type="button" hidden>Cancel Maintenance</button>
+          <p id="cancel-maintenance-status" class="note" role="status"></p>
+        </div>
+        <p id="snapraid-observed" class="note">Cached scheduled observations</p>
+        <dl id="snapraid-metrics" class="backup-metrics"></dl>
+        <p id="snapraid-smart" class="note"></p>
+        <div id="snapraid-drives" class="snapraid-drives"></div>
+      </section>
+      <section class="panel snapraid-panel" aria-labelledby="readiness-title">
+        <div class="section-head">
+          <h2 id="readiness-title">SnapRAID Recovery Readiness</h2>
+          <strong id="readiness-state" role="status">Unknown</strong>
+        </div>
+        <p id="readiness-reason" class="note"></p>
+        <dl id="readiness-metrics" class="backup-metrics"></dl>
+        <div class="readiness-coverage">
+          <label for="readiness-progress">Scrub coverage</label>
+          <p id="readiness-coverage" class="note">Unknown</p>
+          <progress id="readiness-progress" max="100" hidden></progress>
+        </div>
+        <details id="readiness-details">
+          <summary>Recovery readiness checks</summary>
+          <ul id="readiness-checks" class="readiness-checks"></ul>
+        </details>
+      </section>
       <section class="panel backup-panel" aria-labelledby="backup-title">
         <div class="section-head">
           <div><h2 id="backup-title">Storage maintenance &amp; media backup</h2>
@@ -114,6 +117,10 @@
         </div>
         <div id="usb-smart-drives" class="snapraid-drives" aria-label="USB power and mount status"></div>
         <p id="usb-power-summary" class="note" role="status">USB drive status unavailable.</p>
+        <details id="usb-wake-history" hidden>
+          <summary>USB wake history outside backup jobs</summary>
+          <ul id="usb-wake-events"></ul>
+        </details>
         <p id="backup-schedule" class="note">Waiting for OMV status.</p>
         <dl id="backup-metrics" class="backup-metrics"></dl>
         <div id="backup-progress"></div>

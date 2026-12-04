@@ -823,10 +823,11 @@ all root checks and desktop/mobile schedule rendering checks.
 
 ## Independent USB telemetry (v4.0)
 
-`media-maintenance backup-observe` checks viewer demand every minute from the dedicated
+`media-maintenance backup-observe` runs every minute from the dedicated
 `/etc/cron.d/media-manager-usb-status`, with a private independent lock under
-`/var/lib/media-manager-usb-status`. Only with a valid visible-tab lease does it read current idle configuration or the
-active frozen configuration and publish bounded `backup_observation` telemetry
+`/var/lib/media-manager-usb-status`. It observes enabled managed USB drives
+independently of viewer demand or SSH availability. The optional passive mode
+checks the visible-tab lease before probing. It publishes bounded `backup_observation` telemetry
 through restricted SSH. The nonce acknowledges delivery only; no session, Docker
 inspection, job authorization or maintenance state change is permitted. The media
 agent writes `media-backup-status.json` beside its safety marker. Dashboard reads
@@ -834,6 +835,13 @@ merge the newest telemetry without changing the marker's active flag, including
 when that marker is missing or malformed. Setup/removal acquire the observer lock.
 `live_observation` reads kernel mounts and the explicit non-waking SMART power
 query only; it never writes the worker power journal or uses fallback commands.
+Unattended standby requires independent positive awake, unmounted and idle
+observations, maintenance/backup/array locks, and an exclusive kernel device
+claim. Keep that claim inherited by power commands and recheck idle conditions
+before each request. Never auto-unmount or operate on unknown evidence. Preserve
+the bounded private wake ledger and distinguish observed raw holders from cause.
+Read [standby watch](docs/media-backup-power.md#standby-watch-outside-backup-jobs-49)
+and run `tests/test_usb_idle_watch.py` with the existing power and observer tests.
 The UI labels observations older than 150 seconds as last-known/unverified.
 Keep drive labels and status on two compact rows; USB timestamps belong below
 the tiles, and long drive labels retain their full text in a title attribute. All
@@ -853,7 +861,7 @@ and archive POST origin/token checks strict. Test real Host-rewriting Nginx wher
 available (`tests/test_status_proxy.py`) and visible/hidden multi-tab browser flows.
 The restricted root `backup_interest`
 verb only reads the bounded nofollow aggregate hint; invalid/missing/expired data
-means no query. OMV records one attempt per calendar minute under its existing
+withholds viewer-gated observation. OMV records one attempt per calendar minute under its existing
 observer lock. Preserve that root-only last-attempt.json across upgrades.
 General maintenance publication timestamps must not supersede a newer actual USB
 observation. Prefer power data by its own observed_at/updated_at, independently

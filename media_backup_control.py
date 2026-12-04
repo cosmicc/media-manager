@@ -1143,7 +1143,7 @@ def validate_public_status(data: dict) -> dict:
     require(isinstance(data, dict), "Backup status must be an object")
     # A root-owned sender is trusted to observe; it is not allowed to publish
     # arbitrary strings, paths, HTML, tokens or control operations to Guard.
-    from media_backup_power import ERRORS as power_errors
+    from media_backup_power import ERRORS as power_errors, validate_idle_history
 
     enums = {
         "weekday": set(WEEKDAYS) | {"after_backup"},
@@ -1182,6 +1182,11 @@ def validate_public_status(data: dict) -> dict:
 
     def clean(value, key="", depth=0):
         require(depth < 10, "Backup status nesting exceeds bound")
+        if key == "idle_watch_events":
+            return validate_idle_history(value)
+        if key == "idle_watch_enabled":
+            require(type(value) is bool, "Invalid USB idle monitoring flag")
+            return value
         if value is None or type(value) is bool:
             return value
         if type(value) in (int, float):
@@ -1238,6 +1243,8 @@ def validate_public_status(data: dict) -> dict:
             "Invalid backup status object",
         )
         allowed = {
+            "idle_watch_enabled",
+            "idle_watch_events",
             "capacity_shortfall",
             "remaining_files",
             "remaining_bytes",
