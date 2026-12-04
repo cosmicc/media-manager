@@ -3,6 +3,21 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.8 - 12.03.2026
+
+### Added
+
+- None.
+
+### Changed
+
+- SnapRAID SMART Pushover reports list only disks with issues; complete healthy
+  reports use one “All disks passed SMART tests.” summary.
+
+### Fixed
+
+- Preserve incomplete SMART diagnostics without reporting an all-disks pass.
+
 ## 4.7 - 12.03.2026
 
 ### Added

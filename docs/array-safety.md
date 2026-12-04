@@ -114,8 +114,11 @@ replacement drive starts separately. Old evidence is retained when counters
 reset; a different or unreadable database is never silently reinitialized.
 This database is separate from Guard's `/state` and from both maintenance journals.
 
-Pushover sends the important per-drive values in one report, split into numbered
-messages if needed for its size limit. **CRITICAL DISK HEALTH: maintenance HELD**
+Pushover lists per-drive values only for disks with warnings or critical issues,
+and retains incomplete-check diagnostics. When all disks are healthy, it reports
+“All disks passed SMART tests.” Full readings remain in private SMART history.
+Reports split into numbered messages if needed for the size limit.
+**CRITICAL DISK HEALTH: maintenance HELD**
 uses high priority (1), as do blocked pre-sync checks and incomplete required
 health diagnostics; high priority can bypass Pushover quiet hours. Ordinary
 SMART reports and existing routine notifications use normal priority. Incomplete

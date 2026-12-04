@@ -1341,7 +1341,7 @@ class RemoteCoordinator(Coordinator):
                     priority=1)
 
     def notify_smart_report(self) -> None:
-        """Send all array disk metrics, splitting lines within Pushover's limit."""
+        """Send issue-only disk details or an all-passed summary within size limits."""
         report = self.state.get("smart_report")
         if not isinstance(report, dict):
             return

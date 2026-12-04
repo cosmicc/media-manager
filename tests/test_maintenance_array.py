@@ -49,7 +49,9 @@ class ArrayMaintenanceTests(fixtures.RemoteMaintenanceTests):
                 self.assertIn('equal=10000', message)
             if title == 'SnapRAID disk SMART report':
                 self.assertTrue(all(row['State']['Running'] for row in self.rows.values()))
-                self.assertIn('pending=0', message)
+                self.assertIn('All disks passed SMART tests.', message)
+                self.assertNotIn('pending=0', message)
+                self.assertNotIn('fixture [', message)
             return True
         self.send.side_effect = notify
         with patch('maintenance.pre_sync_check', side_effect=gate) as check, patch('maintenance.check_smart_health', side_effect=health):
