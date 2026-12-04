@@ -310,6 +310,13 @@ def cancel_session(coordinator, *, request_id: str = '', now: datetime | None = 
                 archive_session(coordinator)
                 notify_cancelled(coordinator)
                 return
+            workflow = Workflow(status_timeout=coordinator.snapraid_status_timeout)
+            locks.callback(workflow.stack.close)
+            workflow.fds = sorted(ACTIVE_LOCK_FDS)
+            # Keep an unresolved incident recoverable via resolve-integrity:
+            # refuse a new cancellation before saving any cancellation intent.
+            # Resumed cancellations must pass the same gate under these locks.
+            workflow.require_no_integrity_hold()
             if not state.get('cancellation'):
                 result_fields = ('job_elapsed_seconds', 'job_observed_seconds',
                                  'array_result_at', 'job_failure', 'pre_sync')
@@ -322,9 +329,6 @@ def cancel_session(coordinator, *, request_id: str = '', now: datetime | None = 
                 state['cancel_request_result'] = 'accepted'
             coordinator.save()  # Intent precedes phase changes and any restoration.
             coordinator.publish_array()
-            workflow = Workflow(status_timeout=coordinator.snapraid_status_timeout)
-            locks.callback(workflow.stack.close)
-            workflow.fds = sorted(ACTIVE_LOCK_FDS)
             production_health(coordinator, workflow)
             assert_workers_stopped(state)
             for job, phase in state['jobs'].items():

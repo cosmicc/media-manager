@@ -29,6 +29,13 @@ match registration. No diff, sync, scrub, copy or USB power action is executed.
 An out-of-sync parity report alone does not prevent cancellation when the array
 is mounted and positively healthy; its next daily sync remains due. Actual array
 errors or incomplete observations never authorize restoration.
+An unresolved SnapRAID repair incident or interrupted guarded sync blocks
+cancellation even if current status and SMART look healthy. The coordinator
+checks the private integrity records under the same exclusion locks, including
+when resuming cancellation. For a newly refused cancellation, keep the apps
+held and follow [guarded integrity recovery](array-safety.md#enable-guarded-automatic-repair)
+before reissuing cancellation or retrying maintenance. Do not delete the ledger
+or sync intent.
 
 Only after successful checks does the existing restricted media-host agent restore
 original Sonarr, Radarr and enrolled Lidarr identities, running states and restart
@@ -80,7 +87,7 @@ Missed dates otherwise retain the existing no-late-automatic-execution policy.
 ## Interrupted cancellation and upgrades
 
 Intent is saved before job phases or restoration change. Once accepted, coordinator
-ticks resume cancellation rather than maintenance work. Health and worker checks
+ticks resume cancellation rather than maintenance work. Integrity, health and worker checks
 are repeated under locks after interruption. A recorded failed safety check latches
 a review hold: ticks do not repeatedly probe or restore; reissue the confirmed
 cancel command or submit a new confirmed dashboard request after fixing the cause.

@@ -128,7 +128,8 @@ INSTALLED_CANCEL_COMMAND = textwrap.dedent('''\
     from types import SimpleNamespace
     from unittest.mock import patch
     entry, config, state = map(Path, sys.argv[1:4])
-    confirmed = sys.argv[4] == 'confirmed'
+    mode = sys.argv[4]
+    confirmed = mode != 'unconfirmed'
     sys.path.insert(0, str(entry.parent))
     assert not (entry.parent / 'maintenance.py').exists()
     import maintenance_cancel as cancel
@@ -136,6 +137,17 @@ INSTALLED_CANCEL_COMMAND = textwrap.dedent('''\
     import snapraid_guarded as guarded
     control.LOCK = state.parent / 'backup.lock'
     guarded.LOCK = state.parent / 'native.lock'
+    guarded.ARRAY_DIRECTORY = state.with_name(state.name + '-array')
+    if mode == 'integrity-hold':
+        guarded.ARRAY_DIRECTORY.mkdir(mode=0o700)
+        intent = guarded.ARRAY_DIRECTORY / 'integrity-sync.json'
+        intent.write_text(json.dumps({'pending': True}))
+        intent.chmod(0o600)
+    workflow_class = guarded.Workflow
+    def workflow(**kwargs):
+        instance = object.__new__(workflow_class)
+        instance.stack = ExitStack()
+        return instance
     original_lstat, original_fstat = Path.lstat, os.fstat
     def root_info(info):
         fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
@@ -147,6 +159,7 @@ INSTALLED_CANCEL_COMMAND = textwrap.dedent('''\
     def remote(command, **kwargs):
         action = command[-1].split()[0]
         assert action.startswith('array_status:') or action == 'cancel_finish'
+        assert mode != 'integrity-hold' or action != 'cancel_finish'
         current = json.loads((state/'state.json').read_text())
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
             'ok': True, 'session': current['session'],
@@ -159,7 +172,7 @@ INSTALLED_CANCEL_COMMAND = textwrap.dedent('''\
           patch.object(os, 'fstat', lambda fd: root_info(original_fstat(fd))),
           patch.object(cancel, 'assert_workers_stopped'),
           patch.object(cancel, 'production_health', side_effect=health),
-          patch.object(guarded, 'Workflow', side_effect=lambda **kwargs: SimpleNamespace(stack=ExitStack(), fds=[])),
+          patch.object(guarded, 'Workflow', side_effect=workflow),
           patch.object(subprocess, 'run', side_effect=remote)):
         runpy.run_path(str(entry), run_name='__main__')
 ''')
@@ -182,15 +195,28 @@ class InstalledCancellationTests(InstallerFixture):
             'date': '2026-12-02', 'session': 'a' * 32, 'detail': 'Failed', 'jobs': {'sync': 'failed'}}))
         journal.chmod(0o600)
         original = journal.read_bytes()
-        for confirmation, code in (('unconfirmed', 2), ('confirmed', 0)):
+        for confirmation, code, diagnostic in (
+                ('unconfirmed', 2, 'requires --confirm-jobs-stopped'),
+                ('integrity-hold', 1, 'sync was interrupted or failed'),
+                ('confirmed', 0, '')):
             result = subprocess.run([sys.executable, '-I', '-B', '-c', INSTALLED_CANCEL_COMMAND,
                                     str(entry), str(config), str(state), confirmation],
                                     cwd=self.root, env={**os.environ, 'PYTHONPATH': ''},
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, code, result.stderr)
             if code:
+                self.assertIn(diagnostic, result.stderr)
+            if confirmation == 'unconfirmed':
                 self.assertEqual(journal.read_bytes(), original)
-                self.assertIn('requires --confirm-jobs-stopped', result.stderr)
+            if confirmation == 'integrity-hold':
+                held = json.loads(journal.read_text())
+                self.assertTrue(held['active'])
+                self.assertEqual(held['jobs'], {'sync': 'failed'})
+                self.assertNotIn('cancellation', held)
+                # Verify refusal left the intent intact before clearing the test fixture.
+                intent = state.with_name(state.name + '-array') / 'integrity-sync.json'
+                self.assertEqual(json.loads(intent.read_text()), {'pending': True})
+                intent.unlink()
         saved = json.loads(journal.read_text())
         self.assertFalse(saved['active'])
         self.assertEqual(saved['jobs']['sync'], 'cancelled')

@@ -19,6 +19,16 @@ import test_bundled_snapraid as guarded_fixtures
 import test_maintenance_remote as remote_fixtures
 
 
+_REAL_WORKFLOW = guarded.Workflow
+
+
+def workflow_with_real_integrity_reader(**kwargs):
+    """Use the production ledger readers without probing registered devices."""
+    workflow = object.__new__(_REAL_WORKFLOW)
+    workflow.stack = ExitStack()
+    return workflow
+
+
 class CancellationTests(unittest.TestCase):
     """Reuse two-host Docker/SSH fixtures, with real OS locks and private journals."""
 
@@ -32,12 +42,19 @@ class CancellationTests(unittest.TestCase):
         self.backup_lock = self.root / 'backup.lock'
         self.health_calls = 0
         real_fstat = os.fstat
+        real_lstat = Path.lstat
+
+        def root_array_stat(path):
+            info = real_lstat(path)
+            return guarded_fixtures.root_info(info) if path == self.controller.array_directory else info
         for target, value in (
             ('media_backup_control.LOCK', self.backup_lock),
             ('snapraid_guarded.LOCK', self.native),
             ('snapraid_guarded.os.geteuid', lambda: 0),
             ('snapraid_guarded.os.fstat', lambda fd: guarded_fixtures.root_info(real_fstat(fd))),
-            ('snapraid_guarded.Workflow', lambda **kwargs: SimpleNamespace(stack=ExitStack(), fds=[])),
+            ('snapraid_guarded.ARRAY_DIRECTORY', self.controller.array_directory),
+            ('snapraid_guarded.Workflow', workflow_with_real_integrity_reader),
+            ('maintenance.Path.lstat', root_array_stat),
             ('maintenance_cancel.assert_workers_stopped', Mock()),
             ('maintenance_cancel.production_health', lambda coordinator, workflow: self.check_locked_health(coordinator, workflow)),
         ):
@@ -118,6 +135,60 @@ class CancellationTests(unittest.TestCase):
         self.assertEqual(self.controller.state['cancellation']['phase'], 'checking')
         self.assertFalse(any(row['State']['Running'] for row in self.rows.values()))
         self.assertTrue(self.controller.state['active'])
+
+    def test_unverified_repair_refuses_cancel_without_recording_intent(self):
+        self.controller.array_directory.mkdir(mode=0o700, exist_ok=True)
+        ledger = self.controller.array_directory / 'integrity.json'
+        records = [{'id': 'b' * 32, 'stage': 'verifying', 'at': 1, 'positions': [42]}]
+        maintenance.atomic_json(ledger, records, 0o600)
+        before = ledger.read_bytes()
+        with self.assertRaisesRegex(guarded.GuardedError, 'Unresolved SnapRAID integrity incident'):
+            cancel.cancel_session(self.controller)
+        self.assertNotIn('cancellation', self.controller.state)
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assert_cancellation_kept_writers_stopped()
+
+        # Explicit cancellation can succeed after the operator resolves the hold.
+        records[0]['stage'] = 'resolved'
+        maintenance.atomic_json(ledger, records, 0o600)
+        cancel.cancel_session(self.controller)
+        self.assertFalse(self.controller.state['active'])
+        self.assertEqual(self.controller.state['jobs']['scrub'], 'cancelled')
+
+    def test_dashboard_cancellation_refuses_pending_sync_intent(self):
+        self.controller.array_directory.mkdir(mode=0o700, exist_ok=True)
+        sync_intent = self.controller.array_directory / 'integrity-sync.json'
+        maintenance.atomic_json(sync_intent, {'pending': True}, 0o600)
+        before = sync_intent.read_bytes()
+        self.controller.publish_array()
+        control = maintenance.read_maintenance(self.agent / 'db')['snapraid']['control']
+        request_id = cancel.enqueue(self.agent / 'db', control['revision'])
+        with self.assertRaisesRegex(guarded.GuardedError, 'sync was interrupted or failed'):
+            self.controller.tick(self.at(9, 3))
+        self.assertEqual(self.controller.state['cancel_refused_request'], request_id)
+        self.assertEqual(self.controller.state['cancel_request_result'], 'refused')
+        self.assertEqual(sync_intent.read_bytes(), before)
+        self.assert_cancellation_kept_writers_stopped()
+
+    def test_resume_cancellation_rechecks_integrity_and_latches_refusal(self):
+        with patch('maintenance_cancel.production_health', side_effect=SystemExit('crash')):
+            with self.assertRaises(SystemExit):
+                cancel.cancel_session(self.controller)
+        self.controller = maintenance.RemoteCoordinator(self.omv, self.connection)
+        maintenance.atomic_json(self.controller.array_directory / 'integrity-sync.json',
+                                {'pending': True}, 0o600)
+        with self.assertRaisesRegex(guarded.GuardedError, 'sync was interrupted or failed'):
+            self.controller.tick(self.at(9, 3))
+        self.assertTrue(self.controller.state['cancellation']['blocked'])
+        self.assert_cancellation_kept_writers_stopped()
+
+    def assert_cancellation_kept_writers_stopped(self):
+        self.assertTrue(self.controller.state['active'])
+        self.assertEqual(self.controller.state['jobs'], {'sync': 'complete', 'scrub': 'failed'})
+        self.assertEqual(self.jobs, [])
+        self.assertFalse(any(row['State']['Running'] for row in self.rows.values()))
+        self.assertFalse(any(call[0] == 'start' for call in self.calls))
+        self.assertFalse(any('cancel_finish' in str(call) for call in self.ssh))
 
     def test_lost_finish_ack_resumes_cancellation_without_restarting_or_running_jobs(self):
         original = self.controller.remote
