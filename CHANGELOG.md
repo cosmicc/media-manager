@@ -3,6 +3,25 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.9 - 12.03.2026
+
+### Added
+
+- Monitor managed USB backup drives once a minute, including when the dashboard
+  is closed. Record unexpected awake episodes and any observed raw device holders.
+- Return a confirmed idle, unmounted backup drive to standby using the registered
+  device and the existing bounded standby verification.
+
+### Changed
+
+- Move Activity overview and Pending work above SnapRAID, consolidate repeated
+  observations, and collapse the recovery readiness checks by default.
+
+### Fixed
+
+- Keep USB observation and standby enforcement independent of media-host SSH
+  availability, while retaining backup, mount, and device-identity protection.
+
 ## 4.8 - 12.03.2026
 
 ### Added

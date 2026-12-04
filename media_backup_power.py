@@ -7,6 +7,7 @@ The independent live_observation function is read-only and owns no power journal
 """
 
 from dataclasses import dataclass
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ DEFAULTS = dict(
     standby_after_backup=True,
     standby_after_verification=True,
     standby_after_failure=True,
+    enforce_idle_standby=True,
     standby_timeout_minutes=30,
     daily_smart_allow_wake=False,
     backup_allow_wake=True,
@@ -39,6 +41,11 @@ FSTAB = Path("/etc/fstab")
 MOUNTINFO = Path("/proc/self/mountinfo")
 STANDBY_MAX_ATTEMPTS = 3
 STANDBY_VERIFY_SECONDS = 10
+IDLE_RETRY_SECONDS = 300
+IDLE_HISTORY_LIMIT = 32
+IDLE_RESULTS = {"observed", "maintenance_busy", "storage_busy", "mounted", "standby_requested",
+                "standby_verified", "standby_unverified", "safety_unverified"}
+PROCESS_LABEL = re.compile(r"[A-Za-z0-9_.+ -]{1,32}")
 SYSFS = Path("/sys/dev/block")
 ERRORS = {
     "device_missing",
@@ -688,7 +695,7 @@ def unmount(config: dict) -> dict:
     return save(config, mounted=False)
 
 
-def standby(config: dict, *, retest=False) -> dict:
+def standby(config: dict, *, retest=False, before_request=None, observe=None) -> dict:
     """Try ordinary standby at most three times, verifying after ten seconds each."""
     disk = target(config)
     assert_safe_target(config, disk)
@@ -720,6 +727,8 @@ def standby(config: dict, *, retest=False) -> dict:
         unchanged(config, disk)
         assert_safe_target(config, disk)
         require(not mounted(config), "Mounted USB standby refused")
+        if before_request is not None:
+            before_request()
         save(config, standby_attempts=attempt, standby_result="unverified", last_error=None)
         result = run(config, disk, arguments)
         if result.returncode and unsupported(result):
@@ -731,7 +740,13 @@ def standby(config: dict, *, retest=False) -> dict:
         # metadata only; the subsequent power query explicitly cannot wake USB.
         time.sleep(STANDBY_VERIFY_SECONDS)
         unchanged(config, disk)
-        observed = probe(config, retest=retest)
+        if observe is None:
+            observed = probe(config, retest=retest)
+        else:
+            observed = observe()
+            save(config, **{key: observed[key] for key in
+                            ("mounted", "connected", "power_state", "probe_result", "last_error")
+                            if key in observed})
         if observed.get("mounted") is True:
             return save(config, standby_result="unverified", last_error="mounted_standby_refused")
         if observed.get("power_state") == "standby" and observed.get("probe_result") == "standby":
@@ -742,6 +757,252 @@ def standby(config: dict, *, retest=False) -> dict:
             # disk. Preserve the observation and never issue blind retries.
             return save(config, standby_result="unverified")
     return save(config, standby_result="failed", last_error="standby_failed")
+
+
+def idle_watch_enabled(config: dict) -> bool:
+    """Keep explicit USB power enrollment as the boundary for background actions."""
+    settings = policy(config)
+    return bool(config.get("enabled") and settings["enabled"] and settings["enforce_idle_standby"])
+
+
+def validate_idle_history(events: list) -> list:
+    """Validate fixed, bounded wake evidence before storing or publishing it."""
+    require(isinstance(events, list) and len(events) <= IDLE_HISTORY_LIMIT, "Invalid USB wake history")
+    for event in events:
+        require(isinstance(event, dict) and set(event) == {"at", "result", "holders", "io_activity"}
+                and type(event["at"]) in (int, float) and 0 < event["at"] < 10**12
+                and event["result"] in IDLE_RESULTS and event["io_activity"] in (True, False, None)
+                and (event["io_activity"] is None or type(event["io_activity"]) is bool)
+                and isinstance(event["holders"], list) and len(event["holders"]) <= 8
+                and all(isinstance(label, str) and PROCESS_LABEL.fullmatch(label)
+                        for label in event["holders"]), "Invalid USB wake observation")
+    return events
+
+
+def idle_history(path: Path, config: dict) -> dict:
+    """Load the private monitor state for the same registered USB device."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {"binding": binding(config), "episode": False, "attempt_at": 0, "events": []}
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+                "Unsafe private USB wake history")
+        raw = stream.read(32769)
+    require(len(raw) <= 32768, "USB wake history exceeds its bound")
+    record = json.loads(raw)
+    require(isinstance(record, dict) and set(record) == {"binding", "episode", "attempt_at", "events"}
+            and type(record["episode"]) is bool and type(record["attempt_at"]) in (int, float)
+            and 0 <= record["attempt_at"] < 10**12, "Invalid USB wake history state")
+    validate_idle_history(record["events"])
+    require(not record["episode"] or bool(record["events"]), "USB wake episode has no observation")
+    if record["binding"] != binding(config):
+        return {"binding": binding(config), "episode": False, "attempt_at": 0, "events": []}
+    return record
+
+
+def usb_block_members(disk: Target) -> tuple[set[int], list[str], Path]:
+    """Resolve the selected disk and all partitions using kernel metadata only."""
+    node = (SYSFS / f"{os.major(disk.physical_number)}:{os.minor(disk.physical_number)}").resolve(strict=True)
+    members = [node, *(child for child in sorted(node.iterdir()) if (child / "partition").is_file())]
+    numbers, paths = set(), []
+    require(len(members) <= 64, "USB partition topology is oversized")
+    for member in members:
+        require(not any((member / "holders").iterdir()), "USB has an active block-device holder")
+        major, minor = map(int, (member / "dev").read_text().strip().split(":"))
+        number = os.makedev(major, minor)
+        device = Path("/dev") / member.name
+        info = device.stat()
+        require(stat.S_ISBLK(info.st_mode) and info.st_rdev == number, "USB block node identity changed")
+        numbers.add(number)
+        paths.append(str(device))
+    require({disk.physical_number, disk.partition_number} <= numbers, "USB partition identity is incomplete")
+    return numbers, paths, node / "stat"
+
+
+def usb_mounted_anywhere(numbers: set[int]) -> bool:
+    """Detect every USB partition mount in this namespace without filesystem reads."""
+    for line in MOUNTINFO.read_text().splitlines():
+        major, minor = map(int, line.split()[2].split(":"))
+        if os.makedev(major, minor) in numbers:
+            return True
+    return False
+
+
+def usb_openers(paths: list[str], *, claim=None) -> set[int]:
+    """Read exact block-node users without touching the payload filesystem."""
+    from media_backup_common import ACTIVE_LOCK_FDS
+    # The diagnostic must not report its own inherited device claim as a user.
+    inherited = claim in ACTIVE_LOCK_FDS
+    if inherited:
+        ACTIVE_LOCK_FDS.discard(claim)
+    try:
+        result = cmd("fuser", "--", *paths, timeout=5)
+    finally:
+        if inherited:
+            ACTIVE_LOCK_FDS.add(claim)
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return set()
+    tokens = result.stdout.split()
+    require(result.returncode == 0 and tokens and len(tokens) <= 256
+            and all(token.isascii() and token.isdecimal() and len(token) <= 10 for token in tokens),
+            "USB raw device users could not be verified")
+    return {int(token) for token in tokens} - {os.getpid()}
+
+
+def holder_labels(pids: set[int]) -> list[str]:
+    """Record short process names as observed holders, never as proven wake causes."""
+    labels = set()
+    for pid in sorted(pids)[:32]:
+        try:
+            name = (Path("/proc") / str(pid) / "comm").read_text().strip()
+        except (OSError, UnicodeError):
+            continue
+        if PROCESS_LABEL.fullmatch(name):
+            labels.add(name)
+    return sorted(labels)[:8]
+
+
+def usb_io_sample(path: Path) -> tuple[int, ...]:
+    """Compare block counters and in-flight work without issuing disk IO."""
+    values = tuple(map(int, path.read_text().split()))
+    require(len(values) in (11, 15, 17) and all(value >= 0 for value in values),
+            "USB kernel IO counters could not be verified")
+    return values
+
+
+def standby_unattended(config: dict, event: dict, reserve) -> str:
+    """Return an awake drive to standby only after verifying exclusive idle access."""
+    from media_backup_common import ACTIVE_LOCK_FDS
+    disk = target(config)
+    numbers, paths, counters = usb_block_members(disk)
+    if mounted(config) or usb_mounted_anywhere(numbers):
+        return "mounted"
+    assert_safe_target(config, disk)
+    pids = usb_openers(paths)
+    event["holders"] = holder_labels(pids)
+    if pids:
+        return "storage_busy"
+    before = usb_io_sample(counters)
+    time.sleep(2)
+    after = usb_io_sample(counters)
+    # Index 8 is IO in progress. Also compare all counters so a completed
+    # request during the observation window cannot look like an idle disk.
+    event["io_activity"] = bool(before[8] or after[8] or before != after)
+    if event["io_activity"]:
+        return "storage_busy"
+    observed = live_observation(config)
+    if observed["connected"] is True and observed["power_state"] == "standby":
+        return "standby_verified"
+    require(observed["connected"] is True and observed["mounted"] is False
+            and observed["power_state"] in ("active", "idle"), "USB power or mount state changed")
+    # An exclusive whole-disk claim prevents a competing mount or mapper
+    # claim during standby. Open it only after a positive awake observation.
+    descriptor = os.open(disk.physical, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_EXCL)
+    try:
+        info = os.fstat(descriptor)
+        require(stat.S_ISBLK(info.st_mode) and info.st_rdev == disk.physical_number,
+                "USB exclusive claim changed identity")
+
+        def before_request():
+            unchanged(config, disk)
+            require(usb_block_members(disk) == (numbers, paths, counters)
+                    and not usb_mounted_anywhere(numbers) and not usb_openers(paths, claim=descriptor)
+                    and usb_io_sample(counters) == after, "USB is no longer idle")
+
+        event["result"] = "standby_requested"
+        reserve()
+        # A child that outlives this observer continues to exclude new mounts.
+        ACTIVE_LOCK_FDS.add(descriptor)
+        result = standby(config, before_request=before_request, observe=lambda: live_observation(config))
+        return "standby_verified" if result.get("standby_result") == "verified" else "standby_unverified"
+    finally:
+        ACTIVE_LOCK_FDS.discard(descriptor)
+        os.close(descriptor)
+
+
+def watch_idle_usb(config: dict, observed: dict, state: dict, state_directory: Path,
+                   path: Path) -> tuple[dict, list]:
+    """Record awake episodes independently and reserve bounded unattended actions."""
+    from media_backup_common import ACTIVE_LOCK_FDS
+    from media_backup_control import array_job_lock, backup_lock, process_alive
+
+    record = idle_history(path, config)
+    mode = observed["power_state"]
+    if mode == "standby" and record["episode"]:
+        record.update(episode=False, attempt_at=0)
+        atomic_json(path, record)
+    if mode not in ("active", "idle") or observed.get("connected") is not True:
+        return observed, record["events"]
+    phase = state.get("jobs", {}).get("media_backup")
+    if state.get("active") and (phase == "running" or state.get("backup_process_terminated") is False):
+        return observed, record["events"]
+
+    now = time.time()
+    if not record["episode"]:
+        record["events"] = [*record["events"], {"at": now, "result": "observed",
+                              "holders": [], "io_activity": None}][-IDLE_HISTORY_LIMIT:]
+        record.update(episode=True, attempt_at=0)
+        atomic_json(path, record)
+    event = record["events"][-1]
+    if record["attempt_at"] and now < record["attempt_at"] + IDLE_RETRY_SECONDS:
+        return observed, record["events"]
+    if observed.get("mounted") is True:
+        event["result"] = "mounted"
+        atomic_json(path, record)
+        return observed, record["events"]
+
+    def persist():
+        atomic_json(path, record)
+
+    def reserve():
+        record["attempt_at"] = now
+        persist()
+
+    try:
+        descriptor = os.open(state_directory / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "r+") as journal:
+            info = os.fstat(journal.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                    "Unsafe maintenance exclusion lock")
+            fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ACTIVE_LOCK_FDS.add(journal.fileno())
+            try:
+                with backup_lock(), array_job_lock():
+                    from maintenance import root_config
+                    journal_path = state_directory / "state.json"
+                    current = root_config(journal_path) if os.path.lexists(journal_path) else {}
+                    require(not current or (type(current.get("active")) is bool
+                            and isinstance(current.get("jobs"), dict)), "USB worker journal is unverified")
+                    identity = current.get("backup_process")
+                    require(identity is None or (isinstance(identity, dict)
+                            and set(identity) == {"pid", "boot", "start"}
+                            and type(identity["pid"]) is int and identity["pid"] > 0
+                            and isinstance(identity["boot"], str)
+                            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", identity["boot"])
+                            and isinstance(identity["start"], str) and identity["start"].isdecimal()),
+                            "USB worker identity is unverified")
+                    if (current.get("jobs", {}).get("media_backup") == "running"
+                            or current.get("backup_process_terminated") is False
+                            or identity is not None and process_alive(identity)):
+                        event["result"] = "maintenance_busy"
+                    else:
+                        try:
+                            event["result"] = standby_unattended(config, event, reserve)
+                        except (OSError, BackupError, ValueError, subprocess.SubprocessError):
+                            event["result"] = "safety_unverified"
+                        observed = live_observation(config)
+            finally:
+                ACTIVE_LOCK_FDS.discard(journal.fileno())
+    except BlockingIOError:
+        event["result"] = "maintenance_busy"
+    except (RuntimeError, OSError, ValueError):
+        event["result"] = "safety_unverified"
+    if observed["power_state"] == "standby" or event["result"] == "standby_verified":
+        record.update(episode=False, attempt_at=0)
+    persist()
+    return observed, record["events"]
 
 
 def finish(

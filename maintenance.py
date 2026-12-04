@@ -250,6 +250,11 @@ def read_maintenance(state_db: str | Path) -> dict:
                 key=lambda record: max(observation_time(record, 'observed_at'), observation_time(record, 'updated_at'))))
             if isinstance(observed_power.get('last_known'), dict):
                 combined['power_management'].setdefault('last_known', observed_power['last_known'])
+        # Wake history belongs to the independent observer, regardless of which
+        # scheduled lifecycle report supplied the newer power reading.
+        for field in ('idle_watch_enabled', 'idle_watch_events'):
+            if field in backup:
+                combined[field] = backup[field]
         result['media_backup'] = combined
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
         pass  # Optional telemetry cannot weaken the independent safety marker.
@@ -980,8 +985,8 @@ def observe_backup(settings: dict, state_directory: Path,
     modify recovery state or certify restoration, and needs no existing session.
     """
     from media_backup_control import configuration, snapshot, validate_public_status
-    from media_backup_power import live_observation
-    from media_backup_common import ACTIVE_LOCK_FDS
+    from media_backup_power import idle_watch_enabled, live_observation, watch_idle_usb
+    from media_backup_common import ACTIVE_LOCK_FDS, STATE
     import base64
     private_directory(directory)
     fd = os.open(directory / 'lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -993,16 +998,19 @@ def observe_backup(settings: dict, state_directory: Path,
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        nonce = uuid.uuid4().hex
-        reply = subprocess.run(ssh_command(settings, 'backup_interest ' + nonce), check=True, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
-        interest = json.loads(reply.stdout)
-        if (not isinstance(interest, dict) or set(interest) != {'ok', 'session', 'watching'}
-                or interest['ok'] is not True or interest['session'] != nonce
-                or type(interest['watching']) is not bool):
-            raise MaintenanceError('USB viewer status was not acknowledged')
-        if not interest['watching']:
-            return  # No viewer: do not load reports, query devices or publish updates.
+        configured = configuration(settings.get('media_backup')) if settings.get('media_backup') else None
+        continual = configured is not None and idle_watch_enabled(configured)
+        if not continual:
+            nonce = uuid.uuid4().hex
+            reply = subprocess.run(ssh_command(settings, 'backup_interest ' + nonce), check=True, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+            interest = json.loads(reply.stdout)
+            if (not isinstance(interest, dict) or set(interest) != {'ok', 'session', 'watching'}
+                    or interest['ok'] is not True or interest['session'] != nonce
+                    or type(interest['watching']) is not bool):
+                raise MaintenanceError('USB viewer status was not acknowledged')
+            if not interest['watching']:
+                return
         attempt_path = directory / 'last-attempt.json'
         now = time.time()
         if attempt_path.exists():
@@ -1013,17 +1021,26 @@ def observe_backup(settings: dict, state_directory: Path,
                 return
         atomic_json(attempt_path, {'attempted_at': now}, 0o600)
         path = state_directory / 'state.json'
-        state = root_config(path) if path.exists() else {}
+        state = root_config(path) if os.path.lexists(path) else {}
         config = (state['media_backup_config'] if state.get('active') and 'media_backup_config' in state
-                  else configuration(settings.get('media_backup')))
-        public = snapshot(config, state)
+                  else configured or configuration(settings.get('media_backup')))
         observed = {}
+        events = None
         if config.get('enabled'):
             ACTIVE_LOCK_FDS.add(lock.fileno())
             try:
                 observed = live_observation(config)
+                if continual and idle_watch_enabled(config):
+                    private_directory(state_directory)
+                    private_directory(STATE)
+                    observed, events = watch_idle_usb(config, observed, state, state_directory,
+                                                      STATE / 'idle-watch.json')
             finally:
                 ACTIVE_LOCK_FDS.discard(lock.fileno())
+        public = snapshot(config, state)
+        public['idle_watch_enabled'] = continual
+        if events is not None:
+            public['idle_watch_events'] = events
         known = cache_usb_display(config, public['power_management'], observed, directory)
         public['power_management'].update(observed, last_known=known)
         public = validate_public_status(public)
@@ -2302,7 +2319,7 @@ def main() -> int:
             observe_backup(root_config(args.config), args.state_dir)
             return 0
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            LOG.warning('USB status observation/publication unavailable; maintenance controls unchanged')
+            LOG.warning('USB observer could not finish or publish its latest status')
             return 1
     if args.command == 'watch-array':
         try:

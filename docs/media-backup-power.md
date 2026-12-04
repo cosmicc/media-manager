@@ -57,6 +57,7 @@ sessions with older frozen configurations retain their previous behavior.
     "standby_after_backup": true,
     "standby_after_verification": true,
     "standby_after_failure": true,
+    "enforce_idle_standby": true,
     "standby_timeout_minutes": 30,
     "daily_smart_allow_wake": false,
     "backup_allow_wake": true,
@@ -247,26 +248,40 @@ cycles retain the same identity, exclusion, worker-exit, normal-unmount and boun
 standby-retry checks. The Thursday inventory is host-local; status publication
 cannot wake USB or read the inventory. See [monthly scheduling and saved inventory](media-backup.md#monthly-verification-on-the-following-monday).
 
-## Independent live status (4.0)
+## Standby watch outside backup jobs (4.9)
 
-The installer adds an independent once-per-minute `backup-observe` cron job.
-It checks the media host for an active visible dashboard lease before any USB
-query; no active lease means no report read, device query or status publication.
-It reads `/proc/self/mountinfo` and verifies the registered UUID/by-id identity
+The independent once-per-minute `backup-observe` cron job runs the standby
+watch whenever the backup and its power management are enabled. Its local
+work continues with the dashboard closed and the media host offline. Set
+`power_management.enforce_idle_standby` to false to opt out and retain
+visible-tab power telemetry. The watch reads `/proc/self/mountinfo` and verifies the registered UUID/by-id identity
 before running `smartctl -n standby -d TYPE DEVICE`. `DEVICE` is the configured
 whole-disk by-id alias, revalidated against the current parent of the registered
 USB filesystem on every observation; no host-specific device path is embedded.
 For SAT enclosures, the registered `smart_device_type` is `sat`.
 There is no autodetection, full SMART read, wake, mount, filesystem scan or fallback.
 The plain native power-mode line and matching exit code are required: standby
-uses the default status 2; explicit active/idle modes require status 0. Status 2
-alone can mean an error and never establishes standby. Missing, conflicting or
-unrecognized output remains unknown. Each viewer-gated scheduled observation
-retries the plain query even if an older JSON lifecycle probe recorded unsupported.
-The lifecycle and required SMART checks retain their existing JSON/custom-status
-protocol and capability history. The observer does not write power-state.json
-or acquire the worker lock; its own private lock prevents concurrent observers
-and is inherited by the power-query child. No Pushover alert is sent.
+uses the default status 2; explicit active/idle modes require status 0. Missing,
+conflicting or unrecognized output remains unknown.
+
+For confirmed awake disks outside USB maintenance, the watch takes the
+maintenance, backup and array locks without waiting. It refuses to act on an
+unverified worker, a mounted partition, a device holder, or changing block
+I/O counters. An exclusive whole-disk claim protects against a new mount while
+standby is requested. Every retry repeats identity, mount and idle checks.
+The watch never unmounts a filesystem automatically or tries a different
+standby method. A held awake episode is reconsidered on subsequent observations,
+with standby attempts for the same episode limited to once every five minutes.
+The normal backup and monthly verification lifecycle keeps its existing policy.
+
+The most recent 32 unexpected awake episodes are kept in the private
+`/var/lib/torrent-guard-media-backup/idle-watch.json` and shown in **USB wake
+history outside backup jobs**. The history distinguishes observed process
+holders and block activity from attribution. An initiating process may exit
+before the next sample or the enclosure may wake independently. The wake cause
+therefore remains unconfirmed. The dashboard shows short process names only,
+with no command lines or device paths. The observer records and publishes
+holds without sending an alert every minute.
 
 The observer separately retains UI-only last-known power and mount values under
 its private lock in `last-known.json`. The cache is bound to registration identity

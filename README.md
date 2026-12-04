@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.8** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.9** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -212,11 +212,12 @@ unique probe files; writable aliases require `compose.orphans.yaml`.
 
 The polling card shows media array free space beside uptime, using the cached
 downloads filesystem check. Both this value and Drive access use binary TiB/GiB units. Its once-per-minute updates run only while a
-dashboard tab is visible, like USB mount/power monitoring. After a capacity-limited backup, the backup card
+dashboard tab is visible. After a capacity-limited backup, the backup card
 shows the estimated extra USB space needed, including reserve and copy workspace.
 
-Compact, equally sized USB power and mount tiles refresh from a non-waking OMV check every minute
-while a dashboard tab is visible; polling pauses when no visible viewers remain.
+Compact USB power and mount tiles show non-waking OMV observations. Managed backup
+drives are checked every minute and returned to standby when safely idle.
+Unexpected awake episodes and available evidence appear in USB wake history.
 Power monitoring uses `smartctl -n standby -d TYPE DEVICE` on OMV with the
 registered USB device and explicit bridge type (for example, `sat`). It does not
 wake the disk. SMART shows the last recorded check. An explicitly labeled example report is

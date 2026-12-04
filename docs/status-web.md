@@ -225,7 +225,7 @@ timestamp results must not claim checksum verification.
 
 ## SnapRAID dashboard (v3.3)
 
-Layout order: SnapRAID results & drive health, Recovery Readiness, Activity overview / Pending work,
+Layout order: Activity overview / Pending work, SnapRAID results & drive health, Recovery Readiness,
 then Storage maintenance & media backup. Deletion & retry details and Record
 recovery are removed, including their browser action handlers and archive dialog.
 The archive endpoint, automatic retirement and private evidence remain compatible.
@@ -238,6 +238,9 @@ do not create synthetic sync results from their scheduling placeholder. Successf
 use the existing job timings; completed failed script attempts have separately
 recorded elapsed seconds. Unlaunched/interrupted/legacy durations stay unavailable.
 Job result timestamps mean observed results, not reconstructed completion dates.
+Sync and scrub results live in one card. A failed or cancelled latest result can
+show the distinct last successful time beneath it. Scrub coverage lives in
+Recovery Readiness, and checks below it are collapsed until expanded.
 The last scan's numeric diff counts describe **the pre-sync observation**, not
 current pending changes. Scrub coverage uses the existing healthy status parser;
 a failed new reading displays unavailable, without changing catch-up policy.
@@ -390,8 +393,8 @@ and HTTP reads remain cached and cannot open a manifest or query hardware.
 
 ## USB telemetry and preview (4.0)
 
-While at least one dashboard tab is visible, OMV publishes USB power and mount
-state once per minute independently of long
+For managed backup drives, OMV publishes USB power and mount state once per
+minute even when the dashboard is closed, independently of long
 maintenance jobs. The browser refresh reads host-published telemetry only; it
 never queries disks. The summary below the tiles shows observation times, with stale values
 marked last-known/unverified after 150 seconds. SMART remains the last scheduled
@@ -406,7 +409,7 @@ Every example is labeled; samples never overwrite partial legacy results, device
 observations, configuration or history. Missing telemetry is not evidence that
 backup is disabled.
 
-## Visible-tab USB monitoring
+## Visible-tab demand for free space and optional USB telemetry
 
 Each visible tab attaches `X-Media-Manager-Viewer` (32 lowercase hex characters)
 and `X-Media-Manager-Visible: 1` to its normal ten-second `/api/status` GET.
@@ -425,9 +428,9 @@ cross-origin browsers without preflight; the server grants no CORS access and
 rejects cross-site Fetch Metadata. Archive actions and the legacy POST heartbeat
 retain their strict Origin/token checks. Abrupt disconnects expire after 45 seconds. Tabs do not create
 additional USB queries: OMV shares one calendar-minute attempt across all viewers.
-The existing cron still makes a lightweight restricted SSH viewer check while
-idle, but it does not read backup reports, query the drive or publish updates
-without an active lease. A new viewer waits for the next scheduled minute.
+The USB observer requires a visible-tab lease only when the standby watch is
+disabled. For managed USB drives the observer includes the bounded wake history
+with its regular telemetry. Free-space observation still requires viewer demand.
 
 HTTP responses never wait for OMV. Root telemetry reads and viewer demand
 cannot alter maintenance holds. Recent device observations survive unrelated
