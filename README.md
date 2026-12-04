@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.7** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.8** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -48,7 +48,8 @@ grace interval has elapsed (15 minutes by default).
   See [continuous drive monitoring](docs/array-monitoring.md).
   Pre-sync array/diff checks block suspicious changes;
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
-  readings. See [array protection and SMART](docs/array-safety.md). See [notification setup](docs/maintenance.md#pushover-notifications).
+  readings. SMART alerts list disks with issues or one all-disks-passed summary.
+  See [array protection and SMART](docs/array-safety.md) and [notification setup](docs/maintenance.md#pushover-notifications).
   The repository includes all three guarded SnapRAID command scripts; the OMV
   installer registers the array and installs their shared engine. See the
   [guarded workflow](docs/guarded-snapraid.md). Trusted OMV configuration symlinks

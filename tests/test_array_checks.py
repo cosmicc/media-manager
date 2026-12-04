@@ -55,6 +55,37 @@ class SmartParsingTests(unittest.TestCase):
         self.assertTrue(sample['warnings'])
         self.assertIn('n/a', '\n'.join(checks.smart_lines({'samples': [sample], 'errors': []})))
 
+    def test_notification_summarizes_all_healthy_disks(self):
+        samples = [checks.smart_sample(ata_data(), [role], 0) for role in ('data', 'parity')]
+        report = {'samples': samples, 'errors': [], 'complete': True, 'critical': False}
+        self.assertEqual(checks.smart_lines(report), ['All disks passed SMART tests.'])
+
+    def test_notification_lists_only_warning_and_critical_disks(self):
+        samples = [checks.smart_sample(ata_data(), ['healthy'], 0),
+                   checks.smart_sample(ata_data(crc=1), ['warning'], 0),
+                   checks.smart_sample(ata_data(pending=1), ['critical'], 0)]
+        report = {'samples': samples, 'errors': [], 'complete': True, 'critical': True}
+        lines = checks.smart_lines(report)
+        message = '\n'.join(lines)
+        self.assertNotIn('healthy', message)
+        self.assertNotIn('All disks passed', message)
+        self.assertIn('critical', lines[0])
+        self.assertIn('pending sectors=1', message)
+        self.assertIn('interface CRC errors=1', message)
+        self.assertIn('WARN:', message)
+
+    def test_notification_never_claims_pass_for_missing_or_incomplete_readings(self):
+        healthy = self.sample()
+        for samples, errors, complete in (([healthy], ['parity: SMART unavailable'], False),
+                                           ([healthy], [], False), ([], [], True)):
+            with self.subTest(samples=bool(samples), errors=errors, complete=complete):
+                report = {'samples': samples, 'errors': errors, 'complete': complete, 'critical': False}
+                message = '\n'.join(checks.smart_lines(report))
+                self.assertNotIn('All disks passed', message)
+                self.assertNotIn(' OK:', message)
+                if errors:
+                    self.assertIn(errors[0], message)
+
     def test_pending_uncorrectable_current_failure_and_failed_selftest_are_critical(self):
         self.assertTrue(self.sample(pending=1)['critical'])
         self.assertTrue(self.sample(uncorrectable=1)['critical'])

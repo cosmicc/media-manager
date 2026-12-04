@@ -569,10 +569,12 @@ def check_smart_health(config_path: str, directory: Path, session: str, timeout:
 
 
 def smart_lines(report: dict) -> list[str]:
-    """Build compact device metrics; unsupported fields are n/a, never fake zeros."""
+    """Summarize healthy reports and show metrics only for disks needing review."""
     lines = []
     for sample in sorted(report['samples'], key=lambda row: not bool(row['critical'])):
-        state = 'CRITICAL' if sample['critical'] else ('WARN' if sample['warnings'] else 'OK')
+        if not sample['critical'] and not sample['warnings']:
+            continue
+        state = 'CRITICAL' if sample['critical'] else 'WARN'
         metrics, deltas = sample['metrics'], sample['deltas']
         fields = []
         for key, short in (('temperature', 'C'), ('hours', 'hours'), ('reallocated', 'realloc'),
@@ -591,4 +593,7 @@ def smart_lines(report: dict) -> list[str]:
         for reason in sample['critical'] + sample['warnings']:
             lines.append(label + ': ' + reason)
     lines.extend(report['errors'])
+    # Missing/incomplete observations must never produce an all-disks pass.
+    if not lines and report['samples'] and report.get('complete') and not report.get('critical'):
+        return ['All disks passed SMART tests.']
     return lines or ['No physical disk health readings available.']

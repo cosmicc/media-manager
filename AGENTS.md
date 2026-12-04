@@ -139,6 +139,9 @@ cards are removed from the browser; backend archival compatibility remains.
   Persist attempts before bounded HTTPS delivery; never let notification/status
   failures change job authorization, holds or restoration. Alert success only
   after session-matched finish acknowledgement. Keep keys out of journals/logs.
+  SMART notifications list only disks with warnings/critical issues and retain
+  incomplete-check diagnostics. Use one all-disks-passed summary only for complete
+  healthy readings; preserve full private observations and existing health holds.
   Pushover bodies omit redundant timestamp headers and scrub-age charts; status
   prose begins at "The oldest block was scrubbed" when available. Measure script
   execution with monotonic time, excluding alerts/status/preflight/restoration.
