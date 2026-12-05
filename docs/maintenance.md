@@ -130,6 +130,42 @@ automation begins with the first new session after both helpers are upgraded.
 The existing every-minute coordinator cron entry stays unchanged; do not add
 a daily scrub job or re-enable the old direct sync/scrub jobs.
 
+## Read-only Music Manager broker
+
+The optional local broker is for a future verified Music Manager rollout.
+It is never started by the normal installer. Continue to use the guarded
+entry points for all SnapRAID operations. Before enabling any production
+reader, verify the installed helper bundle, client subprocess handling,
+real mount identity, and guarded maintenance on the target host.
+
+The root coordinator validates the private inactive OMV journal, the
+restoration grace interval, and the absence of a known integrity hold.
+Readers acquire shared descriptors for the existing guarded SnapRAID and
+array/USB locks. The existing coordinator journal lock closes the race
+between checking the inactive state and obtaining those guards. During
+manual or scheduled array acquisition, exclusive intent stops new readers
+while registered readers drain. A drain timeout leaves the existing exclusive
+guard unacquired and fails the attempted handoff.
+
+The root broker accepts one fixed `read-v1` request over a local
+`SOCK_SEQPACKET` socket from the enrolled non-root UID. It sends three
+descriptors on success, for the reader count, guarded SnapRAID lock, and
+array/USB lock. The receiving worker must retain all three through each read
+unit and pass them to every subprocess that can continue the read. Close
+descriptors instead of explicitly unlocking them. The cooperating worker
+and children share the same open file descriptions, so the guards survive
+broker disconnect and parent exit while an admitted child still holds a copy.
+[Linux flock lifetime](https://man7.org/linux/man-pages/man2/flock.2.html) ·
+[Unix descriptor passing](https://man7.org/linux/man-pages/man7/unix.7.html)
+
+The future service entry point is `media-maintenance music-read-broker
+--music-reader-user music-manager`. The socket belongs in the root-managed
+`/run/media-manager-music-admission` directory. The existing array directory
+retains the root-owned intent and reader-count inodes between runs. Leave
+these inodes in place. They are coordination records next to the guards.
+Before enabling this entry point, test enrollment and drain using disposable
+fixtures and schedule a separate controlled host verification.
+
 ## Pushover notifications
 
 Run the normal media and OMV installers outside maintenance to upgrade both

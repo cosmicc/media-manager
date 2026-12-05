@@ -2272,6 +2272,44 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
         return result
 
 
+def music_read_broker(state_directory: Path, user: str) -> None:
+    """Expose read receipts for one explicitly enrolled local service account."""
+    import pwd
+
+    from media_backup_control import assert_no_snapraid
+    from media_read_admission import AdmissionError, ReadAdmission, serve_reads
+    from snapraid_guarded import ARRAY_DIRECTORY, LOCK, Workflow, managed_installation, private_file
+
+    if not user:
+        raise AdmissionError("The broker requires an explicitly enrolled Music Manager account")
+    account = pwd.getpwnam(user)
+    if not state_directory.is_absolute():
+        raise AdmissionError("The coordinator state directory must be absolute")
+    if not managed_installation():
+        raise AdmissionError("The packaged guarded SnapRAID entry points must be enrolled")
+
+    def verify_idle() -> None:
+        """Reuse the coordinator's journal validator while its guard is held."""
+        private_file(state_directory / "state.json", private=True)
+        state = Coordinator(state_directory, DEFAULT_STATUS).state
+        if not state or state.get("role") != "omv" or state["active"]:
+            raise AdmissionError("The coordinator is active or its state is unverified")
+        completed_at = state.get("finished_at")
+        if (
+            type(completed_at) not in (int, float) or not math.isfinite(completed_at)
+            or completed_at <= 0 or time.time() - completed_at < APP_STARTUP_GRACE_SECONDS
+        ):
+            raise AdmissionError("The maintenance completion grace period is unverified")
+        Workflow().require_no_integrity_hold()
+        assert_no_snapraid()
+
+    admission = ReadAdmission(ARRAY_DIRECTORY, LOCK, state_directory / "lock", verify_idle)
+    serve_reads(
+        admission, Path("/run/media-manager-music-admission/admission.sock"),
+        account.pw_uid, account.pw_gid,
+    )
+
+
 def main() -> int:
     """Run the OMV scheduler, or the tightly restricted Docker-host SSH agent."""
     if len(sys.argv) >= 2 and sys.argv[1] == "agent":
@@ -2295,9 +2333,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("tick", "status", "retry", "cancel", "resolve-integrity", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
         "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
-        "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register"))
+        "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register", "music-read-broker"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
     parser.add_argument("--config", type=Path, default=REMOTE_CONFIG)
+    parser.add_argument("--music-reader-user", help="explicit non-root account allowed to obtain read receipts")
     parser.add_argument("--confirm-jobs-stopped", action="store_true",
                         help="operator has verified no SnapRAID/guarded script remains running")
     parser.add_argument('--confirm', action='store_true', help='explicitly authorize registration, migration, baseline acknowledgement, cleanup or rollback')
@@ -2314,6 +2353,13 @@ def main() -> int:
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("This OMV coordinator must run as root")
+    if args.command == "music-read-broker":
+        try:
+            music_read_broker(args.state_dir, args.music_reader_user)
+            return 0
+        except (OSError, ValueError, KeyError, RuntimeError):
+            LOG.error("The Music Manager read broker could not start; inspect its private configuration")
+            return 1
     if args.command == 'backup-observe':
         try:
             observe_backup(root_config(args.config), args.state_dir)

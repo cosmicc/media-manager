@@ -3,6 +3,16 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## Unreleased - 12.05.2026
+
+### Added
+
+- An opt-in local Music Manager read broker with Unix peer authentication and shared receipts for the existing array guards.
+
+### Changed
+
+- Guarded array work takes priority over new music reads and waits for enrolled readers to drain within a bounded interval.
+
 ## 4.9 - 12.03.2026
 
 ### Added
