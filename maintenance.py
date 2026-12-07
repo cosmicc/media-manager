@@ -354,6 +354,14 @@ def validate_schedule_status(data: dict) -> dict:
     return data
 
 
+ARRAY_STATUS_LIMIT = 8192
+INTEGRITY_HISTORY_LIMIT = 20
+HISTORY_COUNTS = ('bad_positions', 'data', 'io', 'file', 'unrecoverable',
+                  'recovered', 'remaining', 'verify_data', 'verify_io', 'verify_file')
+HISTORY_OUTCOMES = ('repaired', 'resolved', 'reread', 'assessing', 'fix_reserved',
+                    'verifying', 'unverified', 'fix_failed', 'skipped')
+
+
 def validate_array_status(data: dict) -> dict:
     """Validate the small, fixed public SnapRAID schema at the SSH boundary."""
     def number(value, maximum=10**12):
@@ -364,7 +372,32 @@ def validate_array_status(data: dict) -> dict:
             raise ValueError("Invalid array status fields")
 
     fields(data, ("updated_at", "jobs", "current_jobs", "coverage", "scan", "smart", "schedule",
-                  "failure_reason", "control", "last_cancellation", "integrity", "last_success", "repair"))
+                  "failure_reason", "control", "last_cancellation", "integrity", "last_success", "repair",
+                  "integrity_history"))
+    if 'integrity_history' in data:
+        history = data['integrity_history']
+        if not isinstance(history, list) or len(history) > INTEGRITY_HISTORY_LIMIT:
+            raise ValueError('Invalid SnapRAID error history')
+        seen = set()
+        last_at = 10**11
+        for incident in history:
+            fields(incident, ('id', 'at', 'outcome', 'role', 'fixed_at', 'resolved_at', *HISTORY_COUNTS))
+            incident_id, at = incident.get('id'), incident.get('at')
+            outcome = incident.get('outcome')
+            if (not isinstance(incident_id, str) or not re.fullmatch(r'[a-f0-9]{32}', incident_id)
+                    or incident_id in seen or not number(at, last_at) or not at
+                    or outcome not in HISTORY_OUTCOMES
+                    or not isinstance(incident.get('role', ''), str)
+                    or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', incident.get('role', 'unknown'))
+                    or any(type(incident[key]) is not int or not number(incident[key])
+                           for key in HISTORY_COUNTS if key in incident)
+                    or ('fixed_at' in incident and (outcome != 'repaired' or not incident.get('recovered')))
+                    or ('resolved_at' in incident and outcome != 'resolved')
+                    or any(not number(incident[key], 10**11) or incident[key] < at
+                           for key in ('fixed_at', 'resolved_at') if key in incident)):
+                raise ValueError('Invalid SnapRAID error history entry')
+            seen.add(incident_id)
+            last_at = at
     fields(data.get("last_success", {}), ("sync", "scrub"))
     if any(not number(at) for at in data.get("last_success", {}).values()):
         raise ValueError("Invalid last successful job timestamp")
@@ -447,12 +480,57 @@ def validate_array_status(data: dict) -> dict:
         reason = data["failure_reason"]
         if not isinstance(reason, str) or len(reason) > 600 or not reason.isprintable() or "/" in reason or "\\" in reason:
             raise ValueError("Invalid maintenance failure reason")
-    if len(json.dumps(data).encode()) > 8192:
+    if len(json.dumps(data).encode()) > ARRAY_STATUS_LIMIT:
         raise ValueError("Oversized array status")
     return data
 
 
-def array_snapshot(state: dict) -> dict:
+def integrity_history(records: list[dict]) -> list[dict]:
+    """Project recent recorded errors without file tokens, paths or raw diagnostics."""
+    history = []
+    for record in sorted(records, key=lambda item: item['at'], reverse=True)[:INTEGRITY_HISTORY_LIMIT]:
+        stage = record['stage']
+        if stage == 'verified':
+            repaired = record.get('repaired')
+            outcome = ('repaired' if type(repaired) is int and repaired > 0
+                       else 'reread' if repaired == 0 and record.get('prior_read') else 'unverified')
+        elif stage == 'resolved':
+            outcome = 'resolved'
+        elif record.get('reread_cleared'):
+            outcome = 'reread'
+        elif stage == 'verifying':
+            outcome = 'unverified' if record.get('repair_failed') else 'verifying'
+        elif record.get('fix_attempted') and record.get('repair_failed'):
+            outcome = 'fix_failed'
+        elif stage == 'reserved' and record.get('fix_attempted') is not False:
+            outcome = 'fix_reserved'
+        elif stage in ('assessing', 'rereading') and not record.get('repair_failed'):
+            outcome = 'assessing'
+        else:
+            outcome = 'skipped'
+        row = {'id': record['id'], 'at': record['at'], 'outcome': outcome}
+        role = record.get('role')
+        if isinstance(role, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', role):
+            row['role'] = role
+        counts = {'bad_positions': record.get('bad_position_count') or len(record.get('positions', [])) or None,
+                  'unrecoverable': record.get('unrecoverable_errors'),
+                  'recovered': record.get('repaired', record.get('fix_recovered')),
+                  'remaining': record.get('remaining', record.get('bad_positions_after_scrub'))}
+        for kind in ('data', 'io', 'file'):
+            counts[kind] = record.get('scrub_errors', {}).get(kind)
+            counts['verify_' + kind] = record.get('verification_errors', {}).get(kind)
+        row.update({key: count for key, count in counts.items() if type(count) is int and 0 <= count <= 10**12})
+        timestamp = {'repaired': ('fixed_at', 'verified_at'), 'resolved': ('resolved_at', 'resolved_at')}.get(outcome)
+        if timestamp:
+            label, key = timestamp
+            at = record.get(key)
+            if type(at) in (int, float) and record['at'] <= at <= 10**11:
+                row[label] = at
+        history.append(row)
+    return history
+
+
+def array_snapshot(state: dict, *, history: list[dict] | None = None) -> dict:
     """Project cached private observations without paths, serials or diagnostics.
 
     Retain each job's last outcome independently, so a sync-only session cannot
@@ -520,6 +598,14 @@ def array_snapshot(state: dict) -> dict:
                            "drives": [{"name": name, "status": status,
                                        **({"temperature_c": temperatures[name]} if name in temperatures else {})}
                                       for name, status in sorted(drives.items())]}
+    if history is not None:
+        result['integrity_history'] = history.copy()
+        # Preserve existing health/status fields and drop only the oldest rows
+        # if their combined snapshot would exceed the existing wire limit.
+        while result['integrity_history'] and len(json.dumps(result).encode()) > ARRAY_STATUS_LIMIT:
+            result['integrity_history'].pop()
+        if len(json.dumps(result).encode()) > ARRAY_STATUS_LIMIT:
+            result.pop('integrity_history')
     return validate_array_status(result)
 
 
@@ -1395,14 +1481,19 @@ class RemoteCoordinator(Coordinator):
         if isinstance(precheck, dict) and precheck.get("passed") is False and self.state["jobs"].get("sync") == "failed":
             self.notify_pre_sync_blocked()
             return
+        failure = self.state.get("job_failure", {})
+        repair = self.state.get("integrity_repair", {})
+        integrity_held = repair.get("stage") in ("blocked", "assessing", "rereading", "reserved", "verifying")
+        has_repair_details = (integrity_held or repair.get("session") == self.state["session"]
+                              or "scrub_failure" in failure)
         if self.state.get("smart_review_required"):
             self.notify_smart_report()
-            return
+            if not has_repair_details:
+                return
         if not self.notification_keys[0]:
             return
         jobs = self.state["jobs"]
         phases = ", ".join(job + "=" + phase for job, phase in jobs.items())
-        failure = self.state.get("job_failure", {})
         reason = failure.get("reason") or "Coordinator could not finish; check OMV maintenance/job logs."
         if isinstance(failure, dict) and failure.get("job") in JOBS and jobs.get(failure["job"]) == "failed":
             job = failure["job"]
@@ -1441,15 +1532,18 @@ class RemoteCoordinator(Coordinator):
             apps = "; ".join(labels) + "."
         except (MaintenanceError, OSError, ValueError, KeyError, TypeError, AttributeError):
             pass  # Notification-only check; the original maintenance error wins.
-        message = (f"Session {self.state['date']} / {self.state['session']}\n"
-                   + phases + "\n" + reason + "\n" + apps + "\n"
+        recovery = ("On OMV: inspect job logs and fix the cause. Once no SnapRAID/guarded jobs are running, "
+                    "authorize retry:\n"
+                    "sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped")
+        if integrity_held:
+            recovery = ("On OMV: review the incident and verify manual recovery and worker exit. Clear the hold first:\n"
+                        "sudo /usr/local/sbin/media-maintenance resolve-integrity --confirm-jobs-stopped")
+        message = (f"Session {self.state['date']} / {self.state['session']}\n" + phases + "\n"
+                   + ("Integrity repair: " + self.integrity_summary() + "\n" if has_repair_details else "")
+                   + reason + "\n" + apps + "\n"
                    "Maintenance hold active; automatic restart withheld.\n"
-                   + ("Integrity repair: " + self.integrity_summary() + "\n"
-                      if self.state.get("integrity_repair") else "")
                    + ("Coordinator log: " + failure["log"] + "\n" if failure.get("log") else "") +
-                   "On OMV: inspect job logs and fix the cause. Once no SnapRAID/guarded jobs "
-                   "are running, authorize retry:\n"
-                   "sudo /usr/local/sbin/media-maintenance retry --confirm-jobs-stopped")
+                   recovery)
         self.notify(event, "SnapRAID maintenance needs attention", message, status=True)
 
     def notify_pre_sync_blocked(self) -> None:
@@ -1644,6 +1738,7 @@ class RemoteCoordinator(Coordinator):
                       "operation": "backup",
                       "media_backup_config": self.backup_settings.copy(),
                       "snapraid_status": snapraid_status,
+                      "unmarked_scrub_history": (self.state or {}).get("unmarked_scrub_history", []),
                       "verification_deferred": deferred_verification,
                       "deferred_combined_verification": combined_verification,
                       **({'last_cancellation': previous_cancellation} if previous_cancellation else {}),
@@ -1708,6 +1803,15 @@ class RemoteCoordinator(Coordinator):
         if audit and audit.path:
             failure['log'] = str(audit.path)
         self.observe_integrity_repair(workflow)
+        if job == 'scrub' and getattr(workflow, 'scrub_failure', None) is not None:
+            failure['scrub_failure'] = dict(workflow.scrub_failure)
+            if not workflow.scrub_failure.get('incident_id') and any(workflow.scrub_failure['errors'].values()):
+                # These scrub errors have no marked positions, so the guarded
+                # repair ledger has no entry. Keep their observations in OMV state.
+                history = self.state.get('unmarked_scrub_history', [])
+                row = {'id': uuid.uuid4().hex, 'at': failure['at'], 'stage': 'blocked',
+                       'scrub_errors': workflow.scrub_failure['errors']}
+                self.state['unmarked_scrub_history'] = (history + [row])[-INTEGRITY_HISTORY_LIMIT:]
         observation = getattr(workflow, 'status_observation', None)
         if observation is not None:
             at, text = observation
@@ -1736,21 +1840,59 @@ class RemoteCoordinator(Coordinator):
             LOG.warning('Integrity stage publication unavailable; private incident ledger retained')
 
     def integrity_summary(self) -> str:
-        """Describe only scope and verified results from this session."""
+        """Report detected scope, the fix attempt and independently verified results."""
+        def scrub_counts(counts: dict) -> str:
+            return ', '.join(f'{counts[key]} {label}' for key, label in
+                             (('data', 'data'), ('io', 'I/O'), ('file', 'file')) if key in counts) or 'unknown'
+
+        def counted(count: int, unit: str) -> str:
+            return f'{count} {unit}' + ('s' if count != 1 else '')
+
         repair = self.state.get('integrity_repair', {})
-        if not repair or (repair.get('session') != self.state.get('session')
-                          and repair.get('stage') in ('verified', 'resolved')):
+        if repair.get('session') != self.state.get('session') and repair.get('stage') in ('verified', 'resolved'):
+            repair = {}
+        scrub_failure = self.state.get('job_failure', {}).get('scrub_failure')
+        if scrub_failure and (not repair or scrub_failure.get('incident_id') != repair['id']):
+            return f"Scrub errors: {scrub_counts(scrub_failure['errors'])}. Automatic repair skipped for this scrub failure."
+        if not repair:
             return 'Not needed'
-        if repair.get('stage') == 'verified':
-            if repair.get('prior_read') and repair['repaired'] == 0:
-                return (f"Transient read error on {repair['role']}; reread verified; no repair performed. "
-                        f"Review drive and cable health. Incident {repair['id']}.")
-            return (f"Verified {repair['repaired']} positions on {repair['role']}; "
-                    f"{repair['files']} data files, 0 recorded positions remain. Incident {repair['id']}."
-                    + (" Earlier read error; review drive and cable health." if repair.get('prior_read') else ""))
         if repair.get('stage') == 'resolved':
             return 'Previous hold cleared by the operator'
-        return f"Blocked; inspect the private OMV integrity ledger. Incident {repair['id']}."
+        errors = repair.get('scrub_errors')
+        detected = f'Scrub errors: {scrub_counts(errors)}. ' if errors is not None else ''
+        count = repair.get('bad_position_count') or len(repair.get('positions', []))
+        scope = f'{counted(count, "bad position")} found' if count else 'Bad-position count unknown'
+        if repair.get('role'):
+            scope += f" on {repair['role']}"
+        prefix = detected + scope + '. '
+        incident = f" Incident {repair['id']}."
+        if repair.get('stage') == 'verified':
+            if repair.get('prior_read') and repair['repaired'] == 0:
+                return (prefix + 'Reread cleared a transient read error. No automatic fix was needed.'
+                        + incident + ' Review drive and cable health.')
+            return (prefix + f"Automatically repaired and verified {counted(repair['repaired'], 'position')} "
+                    f"across {counted(repair['files'], 'data file')}. No bad positions remain." + incident
+                    + (" Earlier read error; review drive and cable health." if repair.get('prior_read') else ""))
+        fixed = repair.get('fix_recovered')
+        if repair.get('reread_cleared'):
+            outcome = 'Diagnostic reread cleared the transient read error. Automatic repair skipped. Review drive and cable health.'
+        elif repair.get('stage') == 'verifying':
+            outcome = f'Fix reported {counted(fixed, "recovered position")}. ' if fixed is not None else 'Fix ran. '
+            outcome += 'Automatic repair could not be verified.'
+            if 'verification_errors' in repair:
+                outcome += f" Verification scrub errors: {scrub_counts(repair['verification_errors'])}."
+        elif repair.get('fix_attempted'):
+            outcome = 'Automatic fix failed or was interrupted. No repair was verified.'
+            if fixed is not None:
+                outcome += f' Fix reported {counted(fixed, "recovered position")}.'
+        elif repair.get('stage') == 'reserved' and 'fix_attempted' not in repair:
+            outcome = 'An automatic fix was reserved. Execution and recovery could not be confirmed.'
+        else:
+            outcome = 'Automatic repair skipped. No fix ran.'
+        if 'bad_positions_after_scrub' in repair:
+            remaining = repair['bad_positions_after_scrub']
+            outcome += f' {counted(remaining, "bad position")} ' + ('remains.' if remaining == 1 else 'remain.')
+        return prefix + outcome + incident
 
     def resolve_integrity(self) -> None:
         """Acknowledge a held incident only after positively clean array evidence."""
@@ -1932,7 +2074,13 @@ class RemoteCoordinator(Coordinator):
             return
         try:
             import base64
-            public = array_snapshot(self.state)
+            from snapraid_guarded import read_integrity_records
+            try:
+                history = integrity_history(read_integrity_records() + self.state.get('unmarked_scrub_history', []))
+                public = array_snapshot(self.state, history=history)
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                LOG.warning('SnapRAID error history unavailable; publishing other cached status')
+                public = array_snapshot(self.state)
             encoded = base64.urlsafe_b64encode(json.dumps(public, separators=(",", ":")).encode()).decode()
             self.remote("array_status:" + encoded)
         except (RuntimeError, OSError, ValueError, TypeError, KeyError):

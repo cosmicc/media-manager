@@ -186,6 +186,29 @@ class NotificationSequenceTests(remote.RemoteMaintenanceTests):
         self.assertEqual(self.controller.state['job_failure'], saved)
         self.assertEqual(len([alert for alert in self.alerts if 'needs attention' in alert[0]]), 1)
 
+    def test_scrub_repair_failure_alert_is_sent_even_when_smart_requires_review(self):
+        self.controller.tick(self.at(9, 2))
+        self.controller.state['jobs'].update(sync='complete', scrub='failed')
+        self.controller.state['smart_review_required'] = True
+        self.controller.state['job_failure'] = {
+            'job': 'scrub', 'kind': 'exit', 'reason': 'Targeted verification scrub did not finish cleanly',
+        }
+        self.controller.state['integrity_repair'] = {
+            'id': 'a' * 32, 'session': self.controller.state['session'], 'stage': 'verifying',
+            'at': 1, 'positions': [0, 1],
+            'bad_position_count': 2, 'fix_recovered': 2, 'verification_errors': {'data': 1},
+        }
+        error = maintenance.MaintenanceError('failed scrub')
+        with patch.object(self.controller, 'notify_smart_report') as notify_smart:
+            self.controller.notify_failure(error)
+            notify_smart.assert_called_once_with()
+        self.assertEqual(len(self.alerts), 1)
+        title, message, _ = self.alerts[0]
+        self.assertEqual(title, 'SnapRAID maintenance needs attention')
+        self.assertIn('2 bad positions found', message)
+        self.assertIn('Verification scrub errors: 1 data', message)
+        self.assertIn('resolve-integrity --confirm-jobs-stopped', message)
+
     def test_status_request_is_read_only_and_checks_container_identity(self):
         self.controller.tick(self.at(8, 2))
         before = (self.agent / 'state.json').read_bytes()

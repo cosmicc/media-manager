@@ -37,6 +37,7 @@ BAD_POSITION_LIST = re.compile(
 # Public OMV Extras AMD64 snapraid_12.3-1 package. This build emits version:none
 # and uses 12.3 terminal summaries. Unknown vnone builds cannot use this parser.
 OMV_12_3_SHA256 = '6a153747725be55bc0053c3a5d75852349dd65ee351570c604359bdd0a39ffe1'
+MAX_AUTOMATIC_REPAIR_POSITIONS = 5
 REPAIR_WINDOW = 30 * 86400
 STORAGE_FAULT = re.compile(
     r'I/O error|medium error|uncorrectable|hard resetting link|link is down|'
@@ -87,16 +88,31 @@ def omv_repair_log_version(binary: Path) -> str:
     return 'none'
 
 
+def reported_bad_positions(lines: list[str]) -> int | None:
+    """Read one unambiguous reported count for diagnostics, including large incidents."""
+    counts = [int(match[1]) for line in lines if (match := BAD_COUNT.fullmatch(line))]
+    if len(counts) == 1 and 'No error detected.' not in lines:
+        return counts[0]
+    return None
+
+
+def scrub_error_counts(summary: dict[str, str]) -> dict[str, int]:
+    """Keep only bounded numeric diagnostics from a completed scrub command."""
+    return {kind: int(value) for kind in ('data', 'io', 'file')
+            if re.fullmatch(r'[0-9]{1,12}', value := summary.get('error_' + kind, ''))}
+
+
 def repairable_status(text: str, summary: dict[str, str], code: int) -> frozenset[int]:
     """Cross-check marked positions and clean parity state for the 12.3 dialect."""
     require(code == 0, 'Cannot assess repair from a failed status command')
     lines = text.splitlines()
-    counts = [int(match[1]) for line in lines if (match := BAD_COUNT.fullmatch(line))]
-    require(len(counts) == 1 and lines.count('No sync is in progress.') == 1
-            and 'No error detected.' not in lines and not any(
+    count = reported_bad_positions(lines)
+    require(count is not None and lines.count('No sync is in progress.') == 1 and not any(
                 line.startswith('WARNING! The array is NOT fully synced') for line in lines),
             'Repair status did not establish the committed parity state')
-    positions = marked_positions(lines, counts[0])
+    require(count <= MAX_AUTOMATIC_REPAIR_POSITIONS,
+            f'{count} bad positions exceed the automatic repair limit of {MAX_AUTOMATIC_REPAIR_POSITIONS}')
+    positions = marked_positions(lines, count, limit=MAX_AUTOMATIC_REPAIR_POSITIONS)
     require(positions is not None, 'Repair status did not enumerate bounded distinct positions')
     require(summary.get('has_unsynced') == '0' and summary.get('has_rehash') == '0'
             and summary.get('has_bad') == f'{len(positions)}:{min(positions)}:{max(positions)}'
@@ -153,6 +169,8 @@ def repair_evidence(lines: list[str], operation: str, code: int, positions: froz
             require(entry not in target, 'Duplicate repair log event')
             target.add(entry)
         elif tag == 'status':
+            require(operation == 'scrub' or fields[1:2] != ['unrecoverable'],
+                    'SnapRAID reports unrecoverable damage')
             require(len(fields) == 4 and fields[1] == ('recoverable' if operation == 'check' else 'recovered'),
                     'Unexpected repair file result')
             require(tuple(fields[2:]) not in files, 'Duplicate repair file result')
@@ -321,6 +339,28 @@ def private_file(path: Path, *, private=False) -> bytes:
         require(len(raw) <= 1024 * 1024, 'Oversized configuration')
         return raw
 
+
+def read_integrity_records() -> list[dict]:
+    """Read one complete version of the atomically replaced private incident ledger."""
+    path = ARRAY_DIRECTORY / 'integrity.json'
+    try:
+        raw = private_file(path, private=True)
+    except FileNotFoundError:
+        return []
+    info = ARRAY_DIRECTORY.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
+            'Unsafe integrity ledger directory')
+    records = json.loads(raw)
+    require(isinstance(records, list) and len(records) <= 512, 'Invalid integrity incident ledger')
+    for record in records:
+        require(isinstance(record, dict) and re.fullmatch(r'[a-f0-9]{32}', record.get('id', ''))
+                and record.get('stage') in ('blocked', 'assessing', 'rereading', 'reserved', 'verifying', 'verified', 'resolved')
+                and type(record.get('at')) in (int, float) and 0 < record['at'] < 10**11
+                and isinstance(record.get('positions'), list)
+                and len(record['positions']) <= 32
+                and all(type(item) is int and 0 <= item < 2**64 for item in record['positions']),
+                'Invalid integrity incident record')
+    return records
 
 def read_snapraid_config(path: Path, *, root: Path = Path('/')) -> tuple[Path, bytes]:
     """Read native config through root-owned links and protected parent directories.
@@ -592,6 +632,7 @@ class Workflow:
         self.status_timeout = status_timeout
         self.diff_timeout = diff_timeout
         self.post_sync_verified = False
+        self.scrub_failure = None
         self.audit = None
 
     def __enter__(self):
@@ -811,26 +852,8 @@ class Workflow:
                 < self.config['max_changed_percent'] * total, 'Removed/updated file percentage reaches limit')
 
     def integrity_records(self) -> list[dict]:
-        """Read the private incident ledger under the existing exclusion locks."""
-        path = ARRAY_DIRECTORY / 'integrity.json'
-        try:
-            raw = private_file(path, private=True)
-        except FileNotFoundError:
-            return []
-        info = ARRAY_DIRECTORY.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077,
-                'Unsafe integrity ledger directory')
-        records = json.loads(raw)
-        require(isinstance(records, list) and len(records) <= 512, 'Invalid integrity incident ledger')
-        for record in records:
-            require(isinstance(record, dict) and re.fullmatch(r'[a-f0-9]{32}', record.get('id', ''))
-                    and record.get('stage') in ('blocked', 'assessing', 'rereading', 'reserved', 'verifying', 'verified', 'resolved')
-                    and type(record.get('at')) in (int, float) and 0 < record['at'] < 10**11
-                    and isinstance(record.get('positions'), list)
-                    and len(record['positions']) <= 32
-                    and all(type(item) is int and 0 <= item < 2**64 for item in record['positions']),
-                    'Invalid integrity incident record')
-        return records
+        """Read the incident ledger for guarded decisions under the writer locks."""
+        return read_integrity_records()
 
     def save_integrity(self, records: list[dict]) -> None:
         """Preserve each attempt before changing the array."""
@@ -880,9 +903,15 @@ class Workflow:
         try:
             state = self.status()
         except BadPositions:
+            observation = getattr(self, 'status_observation', None)
+            count = reported_bad_positions(observation[1].splitlines()) if observation else None
             record = {'id': uuid.uuid4().hex, 'at': time.time(), 'stage': 'blocked', 'positions': [],
                       'session': getattr(self, 'repair_session', ''),
-                      'reason': 'SnapRAID reports recorded bad positions'}
+                      'reason': 'SnapRAID reports recorded bad positions',
+                      'bad_position_count': count}
+            if must_repair and self.scrub_failure is not None:
+                record['scrub_errors'] = self.scrub_failure['errors']
+                self.scrub_failure['incident_id'] = record['id']
             records.append(record)
             self.save_integrity(records)
             require(allow_repair and getattr(self, 'verify_repair_writers', None) is not None,
@@ -975,8 +1004,22 @@ class Workflow:
     def repair_command(self, stage: str, args: tuple[str, ...], positions: frozenset[int],
                        version: str) -> frozenset:
         """Validate a bounded private structured log from a known repair command."""
-        code, _, _ = self.call('repair-' + stage, *args)
-        return repair_evidence(self.repair_log_lines(self.last_detail), args[-1], code, positions, version)
+        code, _, summary = self.call('repair-' + stage, *args)
+        if stage == 'fix':
+            recovered = summary.get('error_recovered', '')
+            if re.fullmatch(r'[0-9]{1,12}', recovered):
+                self.repair_result['fix_recovered'] = int(recovered)
+        unrecoverable = summary.get('error_unrecoverable', '')
+        if stage in ('check', 'fix') and re.fullmatch(r'[1-9][0-9]{0,11}', unrecoverable):
+            self.repair_result['unrecoverable_errors'] = int(unrecoverable)
+            errors = 'error' if unrecoverable == '1' else 'errors'
+            raise GuardedError(f'SnapRAID reports {unrecoverable} unrecoverable {errors}')
+        try:
+            return repair_evidence(self.repair_log_lines(self.last_detail), args[-1], code, positions, version)
+        except (GuardedError, OSError, UnicodeError):
+            if stage == 'verify':
+                self.repair_result['verification_errors'] = scrub_error_counts(summary)
+            raise
 
     @staticmethod
     def repair_log_lines(path: Path) -> list[str]:
@@ -993,17 +1036,17 @@ class Workflow:
     def repair_incident(self, records: list[dict], record: dict) -> str:
         """Write at most one repair after independent scope and hardware checks."""
         from media_backup_common import sync_dir
-        version = omv_repair_log_version(Path(SNAPRAID))
-        positions = repairable_status(self.status_observation[1], self.status_summary, 0)
-        config_target, raw = read_snapraid_config(Path(self.config['config']))
-        require(config_target == self.config_target, 'Repair configuration target changed')
-        record.update(stage='assessing', positions=sorted(positions), reason='Assessing targeted repair')
-        self.save_integrity(records)
-        directory = ARRAY_DIRECTORY / ('repair-' + record['id'])
-        directory.mkdir(mode=0o700)
-        sync_dir(directory.parent)
-        self.repair_log_directory = directory
         try:
+            positions = repairable_status(self.status_observation[1], self.status_summary, 0)
+            version = omv_repair_log_version(Path(SNAPRAID))
+            config_target, raw = read_snapraid_config(Path(self.config['config']))
+            require(config_target == self.config_target, 'Repair configuration target changed')
+            record.update(stage='assessing', positions=sorted(positions), reason='Assessing targeted repair')
+            self.save_integrity(records)
+            directory = ARRAY_DIRECTORY / ('repair-' + record['id'])
+            directory.mkdir(mode=0o700)
+            sync_dir(directory.parent)
+            self.repair_log_directory = directory
             detection = None
             prior_read = getattr(self, 'repair_read_error', False)
             if getattr(self, 'repair_detection', None) is not None:
@@ -1043,13 +1086,25 @@ class Workflow:
                         raise GuardedError('Recent or unattributed integrity incident requires operator review')
 
             def verify_clean(identities):
-                require(gate() == identities and self.status() == 'ok'
+                require(gate() == identities, 'Repair hardware changed during verification')
+                try:
+                    status = self.status()
+                except BadPositions:
+                    count = reported_bad_positions(self.status_observation[1].splitlines())
+                    if count is not None:
+                        record['bad_positions_after_scrub'] = count
+                    raise GuardedError('SnapRAID still reports bad positions after the targeted scrub') from None
+                require(status == 'ok'
                         and self.status_summary.get('has_bad') == '0:0:0'
                         and self.status_summary.get('has_unsynced') == '0'
                         and self.status_summary.get('has_rehash') == '0',
                         'Repair verification did not establish clean, synchronized parity')
 
             identities = gate()
+            if detection:
+                role = next(iter(detection))[1]
+                if role in identities:
+                    record['role'] = role
             self.copy_recovery_metadata(directory, raw)
             marked_again()
             if prior_read:
@@ -1068,11 +1123,8 @@ class Workflow:
                 if code == 0:
                     repair_evidence(lines, 'scrub', code, positions, version)
                     verify_clean(identities)
-                    record.update(stage='verified', repaired=0, remaining=0, files=0,
-                                  reason='Transient read error; reread verified; no repair performed',
-                                  verified_at=time.time())
-                    self.save_integrity(records)
-                    return 'ok'
+                    record.update(reread_cleared=True, remaining=0)
+                    raise GuardedError('Diagnostic reread cleared the transient read error; no automatic fix ran')
                 checksum = repair_evidence(lines, 'scrub', code, positions, version, detection=True)
                 require(checksum == detection, 'Diagnostic reread changed the damage attribution')
                 require(gate() == identities, 'Hardware identity changed during diagnostic reread')
@@ -1088,13 +1140,18 @@ class Workflow:
             record.update(stage='reserved', identity=identity, role=role,
                           reason='Fix attempt reserved; interrupted writes require operator review')
             self.save_integrity(records)
+            # A crash may leave only the reservation. On a handled failure,
+            # persist whether execution had reached the fix command.
+            record['fix_attempted'] = False
             self.verify_repair_writers()
             require(read_snapraid_config(Path(self.config['config'])) == (config_target, raw)
                     and omv_repair_log_version(Path(SNAPRAID)) == version,
                     'Repair configuration or binary changed before the reserved write')
+            record['fix_attempted'] = True
             repaired = self.repair_command('fix', ('-e', 'fix'), positions, version)
             require(repaired == assessed, 'Repair writes disagree with prior assessment')
-            record.update(stage='verifying', reason='Targeted fix requires independent verification')
+            record.update(stage='verifying', fix_recovered=len(repaired),
+                          reason='Targeted fix requires independent verification')
             self.save_integrity(records)
             require(gate() == identities, 'Repair hardware changed before verification')
             marked_again()
@@ -1110,7 +1167,7 @@ class Workflow:
             self.save_integrity(records)
             return 'ok'
         except Exception as error:
-            record['reason'] = failure_reason(error)
+            record.update(reason=failure_reason(error), repair_failed=True)
             self.save_integrity(records)  # Keep the exact last stage and reserved attempt.
             raise
         finally:
@@ -1153,6 +1210,7 @@ class Workflow:
 
     def scrub(self) -> None:
         """Require a fresh clean diff before scrub, then verify its final status."""
+        self.scrub_failure = None
         self.writer_lock()
         self.require_no_integrity_hold()
         # Only the same continuously locked in-process sync may supply status.
@@ -1164,7 +1222,9 @@ class Workflow:
         self.preflight()
         code, _text, summary = self.call('scrub', '-p', str(self.config['scrub_percent']),
                                          '-o', str(self.config['scrub_older_than_days']), 'scrub')
-        if code != 0 or summary.get('exit') != 'ok':
+        counts = scrub_error_counts(summary)
+        if code != 0 or summary.get('exit') != 'ok' or any(counts.values()):
+            self.scrub_failure = {'errors': counts}
             # Only a complete checksum-only scrub can be reconciled automatically.
             checksum_only = (code == 1 and summary.get('exit') == 'error'
                              and summary.get('error_file') == '0' and summary.get('error_io') == '0'
@@ -1178,6 +1238,7 @@ class Workflow:
             finally:
                 self.repair_detection = None
                 self.repair_read_error = False
+            return  # Repair already required fresh clean status, hardware and diff.
         self.preflight()
         require(self.status_for_write() == 'ok', 'Post-scrub parity is not fully synchronized')
 

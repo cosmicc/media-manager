@@ -91,6 +91,16 @@
         <dl id="snapraid-metrics" class="backup-metrics"></dl>
         <p id="snapraid-smart" class="note"></p>
         <div id="snapraid-drives" class="snapraid-drives"></div>
+        <section class="snapraid-history" aria-labelledby="snapraid-history-title">
+          <h3 id="snapraid-history-title">SnapRAID error history</h3>
+          <p id="snapraid-history-empty" class="note">Waiting for OMV error history.</p>
+          <ul id="snapraid-history-rows" class="readiness-checks"></ul>
+          <nav id="snapraid-history-nav" class="activity-pagination" aria-label="SnapRAID error history pages" hidden>
+            <button id="snapraid-history-previous" type="button" aria-controls="snapraid-history-rows" disabled>Previous</button>
+            <span id="snapraid-history-page" class="note" role="status" aria-live="polite"></span>
+            <button id="snapraid-history-next" type="button" aria-controls="snapraid-history-rows" disabled>Next</button>
+          </nav>
+        </section>
       </section>
       <section class="panel snapraid-panel" aria-labelledby="readiness-title">
         <div class="section-head">

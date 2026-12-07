@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from maintenance import (MaintenanceError, RemoteCoordinator, SnapraidStatus, agent_request,
-                         array_snapshot, read_maintenance, validate_array_status)
+                         array_snapshot, integrity_history, read_maintenance, validate_array_status)
 from test_maintenance_remote import RemoteMaintenanceTests
 
 
@@ -25,6 +25,48 @@ class ArrayProjectionTests(unittest.TestCase):
         ):
             with self.subTest(text=text, complete=complete):
                 self.assertEqual(SnapraidStatus(text, complete=complete).bad_position_count(), expected)
+
+    def test_integrity_history_distinguishes_verified_repair_and_operator_clearance(self):
+        records = [
+            dict(id='1'*32, at=10, stage='verified', positions=[0, 2], role='data1', repaired=2,
+                 verified_at=20, remaining=0, scrub_errors={'data': 2, 'file': 0, 'io': 0},
+                 identity='/dev/private', reason='/path/to/raw.log'),
+            dict(id='2'*32, at=30, stage='resolved', bad_position_count=48, resolved_at=40,
+                 unrecoverable_errors=1, role='/dev/sda'),
+            dict(id='3'*32, at=50, stage='verifying', repair_failed=True, fix_recovered=1,
+                 bad_positions_after_scrub=1, verification_errors={'data': 1}),
+        ]
+        history = array_snapshot({}, history=integrity_history(records))['integrity_history']
+        self.assertEqual(history, [
+            dict(id='3'*32, at=50, outcome='unverified', recovered=1, remaining=1, verify_data=1),
+            dict(id='2'*32, at=30, outcome='resolved', bad_positions=48, unrecoverable=1, resolved_at=40),
+            dict(id='1'*32, at=10, outcome='repaired', bad_positions=2, role='data1', recovered=2,
+                 remaining=0, data=2, file=0, io=0, fixed_at=20),
+        ])
+
+    def test_integrity_history_rejects_private_duplicate_and_impossible_values(self):
+        state = array_snapshot({})
+        row = dict(id='a'*32, at=15, outcome='skipped')
+        for history in ([row, row], [{**row, 'role': '/dev/sda'}], [{**row, 'fixed_at': 16}],
+                        [{**row, 'bad_positions': True}], [{**row, 'reason': 'raw/private'}],
+                        [row, {**row, 'id': 'b'*32, 'at': 20}]):
+            with self.subTest(history=history), self.assertRaises(ValueError):
+                validate_array_status({**state, 'integrity_history': history})
+
+    def test_history_is_bounded_without_trimming_other_dashboard_fields(self):
+        records = [dict(id=f'{index:032x}', at=index, stage='blocked', bad_position_count=50)
+                   for index in range(1, 32)]
+        history = integrity_history(records)
+        self.assertEqual(len(history), 20)
+        self.assertEqual(history[0]['at'], 31)
+        state = {'array_integrity': {'at': 101, 'bad_positions': 50}}
+        with patch('maintenance.ARRAY_STATUS_LIMIT', 500):
+            snapshot = array_snapshot(state, history=history)
+        self.assertEqual(snapshot['integrity'], state['array_integrity'])
+        self.assertGreater(len(snapshot['integrity_history']), 0)
+        self.assertLess(len(snapshot['integrity_history']), 20)
+        self.assertEqual(snapshot['integrity_history'], history[:len(snapshot['integrity_history'])])
+        self.assertEqual(len(history), 20)
 
     def test_oldest_scrub_age_is_unknown_when_missing_or_partial(self):
         text = "The oldest block was scrubbed 7 days ago, the median 3, the newest 0."
@@ -120,7 +162,9 @@ class ArrayProtocolTests(RemoteMaintenanceTests):
     def test_status_verb_cannot_operate_containers_or_collect_disks(self):
         self.controller.tick(self.at(9, 2))
         session = self.controller.state["session"]
-        public = {"updated_at": 123, "jobs": {}, "current_jobs": {}}
+        public = {"updated_at": 123, "jobs": {}, "current_jobs": {}, "integrity_history": [
+            {'id': 'a'*32, 'at': 10, 'outcome': 'repaired', 'bad_positions': 2, 'recovered': 2, 'fixed_at': 20}
+        ]}
         encoded = base64.urlsafe_b64encode(json.dumps(public).encode()).decode()
         with patch("maintenance.Coordinator.docker", side_effect=AssertionError("Docker control")), \
                 patch("maintenance.check_smart_health", side_effect=AssertionError("SMART probe")), \
@@ -130,6 +174,19 @@ class ArrayProtocolTests(RemoteMaintenanceTests):
         self.assertEqual(json.loads(self.marker.read_text())["snapraid"], public)
         with self.assertRaises(MaintenanceError):
             agent_request("array_status:" + encoded + " " + "a" * 32, self.agent, self.marker)
+
+    def test_published_history_backfills_ledger_and_retains_unmarked_errors_across_sessions(self):
+        self.controller.tick(self.at(9, 2))
+        ledger = [{'id': 'a'*32, 'at': 10, 'stage': 'resolved', 'bad_position_count': 48, 'resolved_at': 20}]
+        unmarked = {'id': 'b'*32, 'at': 30, 'stage': 'blocked', 'scrub_errors': {'io': 2}}
+        self.controller.state['unmarked_scrub_history'] = [unmarked]
+        self.controller.save()
+        with patch('snapraid_guarded.read_integrity_records', return_value=ledger):
+            self.controller.tick(self.at(9, 2, 1))
+            self.controller = RemoteCoordinator(self.omv, self.connection)
+            self.controller.tick(self.at(10, 2, 1))
+        public = read_maintenance(self.marker.parent / 'guard.sqlite3')['snapraid']
+        self.assertEqual(public['integrity_history'], integrity_history(ledger + [unmarked]))
 
     def test_publication_failure_does_not_block_restoration(self):
         real_remote = self.controller.remote

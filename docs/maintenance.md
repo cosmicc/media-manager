@@ -194,6 +194,12 @@ Existing configurations automatically use the new default after upgrading the
 OMV helper. Invalid values warn and fall back to 120 seconds. This setting
 changes only notification status collection, not sync/scrub execution.
 
+Scrub integrity alerts report the detected bad-position count or available error
+counts. They distinguish a skipped fix, a failed or interrupted fix, a fix whose
+verification failed, and a verified automatic repair. Maintenance stays held for
+manual intervention whenever an error remains or recovery cannot be verified.
+See the [guarded repair and recovery procedure](array-safety.md#enable-guarded-automatic-repair).
+
 A timeout explicitly reports its limit and retains a bounded partial report.
 Missing executable/loader or execution permission failures identify a launch
 problem; temporary-output errors identify local storage. Nonzero status exits

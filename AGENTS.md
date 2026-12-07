@@ -119,6 +119,18 @@ Preserve the private incident ledger, recovery copies and sync intent. Require
 the live journal, USB and guarded array locks through repair verification.
 Preserve an uncertain reservation across retries and cancellation. Do not infer
 repair success from process exit, a zero bad-position count, or stale health.
+Enforce a hard maximum of five distinct bad positions on one registered disk
+for new automatic fixes. Keep the old ledger scope bounds for existing records.
+Pushover must include detected counts and distinguish a skipped fix, a failed or
+interrupted attempt, failed verification, and a verified automatic repair.
+Leave skipped, failed or unverified repairs held for manual intervention.
+Run `tests/test_bundled_snapraid.py` and `tests/test_pushover.py` plus root checks.
+Display recent integrity incidents below the SnapRAID drive tiles in five-row
+pages with the existing palette. Publish up to 20 newest sanitized observations
+through the existing 8-KiB status contract. Drop only older public history rows
+to fit. Backfill from the atomic private ledger and retain numeric unmarked scrub
+errors in the coordinator journal. Keep timestamps for verified repairs and
+operator clearance distinct. Test protocol bounds and desktop/mobile pagination.
 
 ## Project structure
 
