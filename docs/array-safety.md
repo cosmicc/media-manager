@@ -163,14 +163,15 @@ job. The next eligible maintenance session verifies the three-app hold.
 
 Repair currently supports the tested OMV Extras AMD64 `snapraid_12.3-1` binary
 digest. An upgrade or replacement binary requires its own validation. The
-workflow permits at most 32 distinct bad positions on one registered disk, with
+workflow permits one to five distinct bad positions on one registered disk, with
 no repeated disk or position in the prior 30 days and no split parity. The
 synchronized 12.3 status, clean diff, stable ATA SMART history, clean kernel
 storage observations, protected metadata copies, and complete targeted check
 must all agree. Missing kernel evidence, ambiguous scope, unhealthy disks and
 interrupted sync require review. A single fresh, precisely attributed read EIO
 may receive one diagnostic bad-block reread under the same gates. Recurring I/O
-holds. A reread that clears the marks reports a warning and zero repairs.
+holds. If a reread clears the marks without a fix, Pushover reports that result
+and maintenance stays paused for review.
 
 The guarded coordinator writes an attempt reservation and runs `-e fix` once.
 It requires matching per-position repair results, a successful `-p bad scrub`,
@@ -178,8 +179,11 @@ a fresh clean status and diff, and fresh device and health checks. The logs and
 recovery metadata are private under
 `/var/lib/torrent-guard-maintenance-array/repair-<incident-id>/`. The same
 directory contains the `integrity.json` ledger and `integrity-sync.json` intent.
-Preserve these across upgrades, rollback and uninstall. Keep the array frozen
-if an attempt fails. When rollback requires older helpers that do not read the
+Preserve these across upgrades, rollback and uninstall. Maintenance stays held
+for manual intervention if the fix is skipped, fails, or leaves errors. This
+includes damage above the cap, unrecoverable damage and incomplete verification.
+Pushover reports the detected scope and whether the fix ran and passed verification.
+When rollback requires older helpers that do not read the
 ledger, pause scheduled jobs until the incident has been resolved.
 
 After manual recovery, use an active maintenance hold and run this on OMV:

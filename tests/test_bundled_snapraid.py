@@ -102,14 +102,27 @@ for fd in range(3,64):
  except OSError: pass
 with log.open('a') as stream: stream.write(json.dumps({'operation':operation,'args':args,'locks':locks})+'\\n')
 detail=Path(args[args.index('-l')+1]); summary={'exit':'ok'}; code=0
+repair_case=os.environ.get('FIXTURE_REPAIR_CASE')
+count=int(os.environ.get('FIXTURE_REPAIR_COUNT','5'))
+initial_scrub=any(row['operation']=='scrub' for row in previous)
+bad_scrub=any(row['operation']=='scrub' and 'bad' in row['args'] for row in previous)
+events=[]
 if operation=='status':
  if os.environ.get('FIXTURE_BAD_STATUS'):
   print('DANGER! In the array there are 2 errors!')
   print('They are from block 0 to 2, specifically at blocks: 0 2')
+ elif (repair_case and repair_case!='unmarked-io' and initial_scrub
+       and (not bad_scrub or repair_case in ('verify-fails','positions-remain'))):
+  marked=1 if bad_scrub else count
+  print('No sync is in progress.')
+  print(f'DANGER! In the array there are {marked} errors!')
+  print('They are at blocks:', ' '.join(map(str,range(marked))))
+  summary={'has_unsynced':'0','has_rehash':'0','has_bad':f'{marked}:0:{marked-1}'}
  else:
   print('No sync is in progress.')
   print('The '+('5' if any(row['operation']=='scrub' for row in previous) else '40')+'% of the array is not scrubbed.')
   print('No error detected.')
+  if repair_case: summary={'has_bad':'0:0:0','has_unsynced':'0','has_rehash':'0'}
 elif operation=='diff':
  changed=not any(row['operation']=='sync' for row in previous) or bool(os.environ.get('FIXTURE_CHANGE_AFTER_SYNC'))
  summary.update({key:'0' for key in ('added','removed','updated','moved','copied','restored','relocated')})
@@ -119,7 +132,36 @@ elif operation=='diff':
  summary['exit']='diff' if changed else 'equal'; code=2 if changed else 0
 elif operation=='sync' and os.environ.get('FIXTURE_FAIL_SYNC'):
  summary['exit']='failed';code=1
-detail.write_text(''.join('summary:'+key+':'+str(value)+'\\n' for key,value in summary.items()))
+elif repair_case and operation in ('scrub','check','fix'):
+ events=['version:none',f'command:{operation}']
+ if operation=='scrub':
+  errors=(1 if repair_case=='verify-fails' else 0) if 'bad' in args else count
+  io_errors=errors if repair_case in ('unmarked-io','transient-io') else 0
+  code=int(errors>0)
+  summary={'exit':'error' if errors else 'ok','error_file':'0','error_io':io_errors,'error_data':errors-io_errors}
+  for index in range(errors-io_errors):
+   role='data2' if repair_case=='multiple-disks' and index else 'data1'
+   events.append(f'error:{index}:{role}:private-fixture.bin: Data error at position {index}, diff bits 1/8')
+  if repair_case=='transient-io' and io_errors:
+   events.extend(['error:0:data1:private-fixture.bin: Read EIO error at position 0. Input/output error',
+                  "msg:error: Input/Output error in file '/fixture/file' at position '0'"])
+ else:
+  for index in range(count):
+   events.append(f'error:{index}:data1:private-fixture.bin: Data error at position {index}, diff bits 1/8')
+   if operation=='fix' and repair_case!='fix-fails':
+    events.append(f'fixed:{index}:data1:private-fixture.bin: Fixed data error at position {index}')
+  if operation=='check':
+   events.extend(['status:recoverable:data1:private-fixture.bin','msg:fatal: WARNING! There are errors!'])
+   summary={'error':count,'error_unrecoverable':int(repair_case=='unrecoverable'),'exit':'recoverable'}
+   code=1
+  else:
+   events.append('status:recovered:data1:private-fixture.bin')
+   failed=repair_case=='fix-fails'
+   summary={'error':count,'error_recovered':0 if failed else count,'error_unrecoverable':0,
+            'exit':'error' if failed else 'recovered'}
+   code=int(failed)
+detail.write_text(''.join(line+'\\n' for line in events) +
+                  ''.join('summary:'+key+':'+str(value)+'\\n' for key,value in summary.items()))
 raise SystemExit(code)
 '''
 
@@ -401,6 +443,106 @@ class CoordinatorWorkflowTests(WorkflowFixture):
         self.assertEqual(snapshot['integrity']['bad_positions'], 2)
         self.assertEqual(snapshot['current_jobs']['sync'], 'failed')
         self.assertEqual(self.operations(), ['status'])
+
+    def run_repair_session(self, case, count=5, *, held=True):
+        """Run the full scheduled path, using fixture commands and real journals."""
+        import fcntl
+
+        self.controller.snapraid_repair_exclusive_writers = True
+        self.controller.notification_keys = ('fixture-app-key', 'fixture-user-key')
+        now = datetime(2026, 12, 1, 2, 1, tzinfo=maintenance.ZONE)
+        with (patch.dict(os.environ, FIXTURE_REPAIR_CASE=case, FIXTURE_REPAIR_COUNT=str(count)),
+              patch('media_backup_control.LOCK', self.root / 'backup.lock'),
+              patch.object(guarded, 'omv_repair_log_version', return_value='none'),
+              patch.object(guarded.Workflow, 'repair_hardware', return_value={'data1': 'fixture'}),
+              patch.object(guarded.Workflow, 'copy_recovery_metadata'),
+              (self.root / 'journal.lock').open('a') as lock):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.controller.journal_fd = lock.fileno()
+            if held:
+                with self.assertRaises(maintenance.MaintenanceError):
+                    self.controller.tick(now)
+                original_calls = self.calls()
+                with self.assertRaises(maintenance.MaintenanceError):
+                    self.controller.tick(now)
+                self.assertEqual(self.calls(), original_calls)
+            else:
+                self.controller.tick(now)
+        self.assertEqual(self.controller.state['active'], held)
+        self.assertEqual(self.controller.state['jobs']['scrub'], 'failed' if held else 'complete')
+        self.assertEqual(any(call.args[0] == 'finish' for call in self.controller.remote.call_args_list), not held)
+        event_title = 'SnapRAID maintenance needs attention' if held else 'SnapRAID maintenance complete'
+        _, _, alert = next(call.args for call in self.controller.notify.call_args_list if call.args[1] == event_title)
+        self.assertNotIn('private-fixture.bin', alert)
+        return alert
+
+    def test_five_bad_positions_run_one_fix_then_targeted_scrub_and_report_success(self):
+        alert = self.run_repair_session('success', held=False)
+        repair_calls = [row['args'][4:] for row in self.calls() if '-e' in row['args'] or 'bad' in row['args']]
+        self.assertEqual(repair_calls, [['-e', 'check'], ['-e', 'fix'], ['-p', 'bad', 'scrub']])
+        self.assertIn('Scrub errors: 5 data, 0 I/O, 0 file', alert)
+        self.assertIn('5 bad positions found on data1', alert)
+        self.assertIn('Automatically repaired and verified 5 positions', alert)
+        self.assertIn('No bad positions remain', alert)
+
+    def test_six_bad_positions_skip_assessment_and_fix_and_remain_held(self):
+        alert = self.run_repair_session('over-limit', count=6)
+        self.assertNotIn('check', self.operations())
+        self.assertNotIn('fix', self.operations())
+        self.assertIn('6 bad positions exceed the automatic repair limit of 5', alert)
+        self.assertIn('Automatic repair skipped. No fix ran.', alert)
+        self.assertIn('resolve-integrity --confirm-jobs-stopped', alert)
+
+    def test_dozens_of_bad_positions_are_counted_without_attempting_repair(self):
+        alert = self.run_repair_session('over-limit', count=48)
+        self.assertNotIn('check', self.operations())
+        self.assertNotIn('fix', self.operations())
+        self.assertIn('48 bad positions found', alert)
+
+    def test_unrecoverable_damage_reports_the_result_without_running_fix(self):
+        alert = self.run_repair_session('unrecoverable')
+        self.assertIn('check', self.operations())
+        self.assertNotIn('fix', self.operations())
+        self.assertIn('SnapRAID reports 1 unrecoverable error', alert)
+        self.assertIn('Automatic repair skipped. No fix ran.', alert)
+
+    def test_damage_on_multiple_disks_stays_held_without_a_fix(self):
+        alert = self.run_repair_session('multiple-disks', count=2)
+        self.assertNotIn('fix', self.operations())
+        self.assertIn('2 bad positions found', alert)
+        self.assertIn('Automatic repair skipped. No fix ran.', alert)
+
+    def test_scrub_failure_without_marked_positions_reports_errors_and_holds(self):
+        alert = self.run_repair_session('unmarked-io', count=2)
+        self.assertNotIn('fix', self.operations())
+        self.assertIn('Scrub errors: 0 data, 2 I/O, 0 file', alert)
+        self.assertIn('Automatic repair skipped for this scrub failure', alert)
+        history = self.controller.state['unmarked_scrub_history']
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]['scrub_errors'], {'data': 0, 'io': 2, 'file': 0})
+
+    def test_diagnostic_reread_clears_transient_io_but_skipped_fix_keeps_hold(self):
+        alert = self.run_repair_session('transient-io', count=1)
+        self.assertNotIn('fix', self.operations())
+        self.assertEqual(self.operations().count('scrub'), 2)
+        self.assertIn('Diagnostic reread cleared the transient read error. Automatic repair skipped.', alert)
+
+    def test_failed_fix_reports_no_verified_repair_and_keeps_the_hold(self):
+        alert = self.run_repair_session('fix-fails')
+        self.assertEqual(self.operations().count('fix'), 1)
+        self.assertIn('Automatic fix failed or was interrupted. No repair was verified.', alert)
+        self.assertIn('Fix reported 0 recovered positions', alert)
+
+    def test_failed_verification_reports_counts_and_keeps_the_hold(self):
+        alert = self.run_repair_session('verify-fails')
+        self.assertIn('Fix reported 5 recovered positions', alert)
+        self.assertIn('Automatic repair could not be verified', alert)
+        self.assertIn('Verification scrub errors: 1 data, 0 I/O, 0 file', alert)
+
+    def test_bad_positions_after_clean_verification_scrub_keep_the_hold(self):
+        alert = self.run_repair_session('positions-remain')
+        self.assertIn('Automatic repair could not be verified', alert)
+        self.assertIn('1 bad position remains', alert)
 
     def setUp(self):
         super().setUp()

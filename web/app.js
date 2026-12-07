@@ -58,8 +58,11 @@ let lastFetch = 0;
 let connectionError = false;
 let activityPage = 0;
 let issuesPage = 0;
+let snapraidHistoryPage = 0;
+let snapraidHistoryRenderKey = null;
 const ACTIVITY_PAGE_SIZE = 5;
 const ISSUE_PAGE_SIZE = 10;
+const SNAPRAID_HISTORY_PAGE_SIZE = 5;
 const ACTIVITY_WINDOW_SECONDS = 30 * 86400;
 const expandedIssues = new Set();
 const ACTIVITY_LIMIT = 100;
@@ -252,10 +255,85 @@ function renderRecoveryReadiness(maintenance, now) {
     held ? "Review the reason and OMV recovery instructions before retrying" : "No independently verified integrity hold status");
 }
 
+const snapraidHistoryOutcomes = {
+  repaired: ["Automatic repair verified", "good"],
+  resolved: ["Cleared by operator", "good"],
+  reread: ["Diagnostic reread cleared errors", "warn"],
+  assessing: ["Assessing errors", "note"],
+  fix_reserved: ["Fix reserved · outcome unconfirmed", "warn"],
+  verifying: ["Verification pending", "warn"],
+  unverified: ["Repair verification failed", "bad"],
+  fix_failed: ["Automatic fix failed", "bad"],
+  skipped: ["Automatic repair skipped", "warn"],
+};
+
+function renderSnapraidHistory(history) {
+  const available = Array.isArray(history);
+  const items = available ? history : [];
+  const pageCount = Math.max(1, Math.ceil(items.length / SNAPRAID_HISTORY_PAGE_SIZE));
+  snapraidHistoryPage = Math.max(0, Math.min(snapraidHistoryPage, pageCount - 1));
+  const first = snapraidHistoryPage * SNAPRAID_HISTORY_PAGE_SIZE;
+  const rows = items.slice(first, first + SNAPRAID_HISTORY_PAGE_SIZE);
+  const key = JSON.stringify([available, snapraidHistoryPage, items.length, rows]);
+  if (key === snapraidHistoryRenderKey) return;
+  snapraidHistoryRenderKey = key;
+  const list = $("snapraid-history-rows");
+  const expanded = new Set([...list.querySelectorAll("details[open]")].map(row => row.dataset.incident));
+  list.replaceChildren();
+  const date = at => {
+    const time = stamp(at);
+    time.textContent = time.title;
+    return time;
+  };
+  for (const incident of rows) {
+    const [outcome, tone] = snapraidHistoryOutcomes[incident.outcome] || ["Outcome unavailable", "note"];
+    const item = node("li", undefined, "snapraid-history-item");
+    const details = node("details", undefined, "issue-card");
+    details.dataset.incident = incident.id;
+    details.open = expanded.has(incident.id);
+    const summary = node("summary", undefined, "issue-summary snapraid-history-summary");
+    const drive = incident.role || "Drive unknown";
+    const marked = Number.isSafeInteger(incident.bad_positions)
+      ? `${incident.bad_positions} bad ${incident.bad_positions === 1 ? "position" : "positions"}` : "Bad-position count unavailable";
+    const found = node("span", "Found ", "note");
+    found.append(date(incident.at));
+    summary.append(node("strong", drive), node("span", marked), stateText(outcome, tone), found);
+    const fields = node("dl", undefined, "issue-fields");
+    const add = (label, value) => {
+      const field = node("dd");
+      field.append(value);
+      fields.append(node("dt", label), field);
+    };
+    const errorCounts = prefix => [["data", "data"], ["io", "I/O"], ["file", "file"]]
+      .filter(([key]) => Number.isSafeInteger(incident[prefix + key]))
+      .map(([key, label]) => `${incident[prefix + key]} ${label}`).join(", ");
+    add("Detected", errorCounts("") || "Detailed scrub counts unavailable");
+    for (const [key, label] of [["unrecoverable", "Unrecoverable errors"], ["recovered", "Positions reported recovered"], ["remaining", "Remaining bad positions"]]) {
+      if (Number.isSafeInteger(incident[key])) add(label, String(incident[key]));
+    }
+    const verification = errorCounts("verify_");
+    if (verification) add("Verification scrub", verification);
+    if (incident.outcome === "repaired") add("Repair verified", Number.isFinite(incident.fixed_at) ? date(incident.fixed_at) : "Time unavailable");
+    if (incident.outcome === "resolved") add("Hold cleared", Number.isFinite(incident.resolved_at) ? date(incident.resolved_at) : "Time unavailable");
+    details.append(summary, fields);
+    item.append(details);
+    list.append(item);
+  }
+  const empty = $("snapraid-history-empty");
+  empty.hidden = items.length > 0;
+  empty.textContent = available ? "No SnapRAID errors recorded." : "OMV error history unavailable.";
+  $("snapraid-history-nav").hidden = items.length === 0;
+  $("snapraid-history-previous").disabled = snapraidHistoryPage === 0;
+  $("snapraid-history-next").disabled = snapraidHistoryPage === pageCount - 1;
+  $("snapraid-history-page").textContent = items.length
+    ? `Page ${snapraidHistoryPage + 1} of ${pageCount} · ${first + 1}–${first + rows.length} of ${items.length} incidents` : "";
+}
+
 // SnapRAID fields are cached on OMV and validated by the restricted host agent.
 // No refresh or rendering path issues hardware queries or maintenance commands.
 function renderSnapraid(maintenance, now) {
   const data = maintenance?.snapraid;
+  renderSnapraidHistory(data?.integrity_history);
   renderMaintenanceControl(maintenance);
   renderRecoveryReadiness(maintenance, now);
   const metrics = $("snapraid-metrics"), drives = $("snapraid-drives");
@@ -1015,6 +1093,12 @@ for (const [id, destination] of [
   $(id).addEventListener("click", () => {
     activityPage = destination();
     renderRecentDownloads(current?.history);
+  });
+}
+for (const [id, offset] of [["snapraid-history-previous", -1], ["snapraid-history-next", 1]]) {
+  $(id).addEventListener("click", () => {
+    snapraidHistoryPage += offset;
+    renderSnapraidHistory(current?.maintenance?.snapraid?.integrity_history);
   });
 }
 $("cancel-maintenance").addEventListener("click", () => {

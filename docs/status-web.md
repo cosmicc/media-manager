@@ -257,6 +257,16 @@ Each reading keeps its observation timestamp; a new publication is not a new
 SMART check. Historical readings remain explicit; publications older than 180
 seconds are marked stale, as during a long synchronous SnapRAID job.
 
+SnapRAID error history sits below the drive tiles and shows five incidents per
+page, newest first. Expand a row for any recorded data, I/O or file counts,
+unrecoverable or remaining errors, and the verification scrub result. Automatic
+repair times come from verified repair records. Operator clearance has its own
+timestamp. Missing counts, times and drive attribution stay unknown. The
+dashboard shows up to 20 recent incidents from the existing OMV ledger and
+numeric unmarked scrub errors retained in the OMV journal. When the existing
+8-KiB status limit is tight, the oldest displayed rows are omitted. The private
+repair ledger retains its original history and stays on OMV.
+
 The Recovery Readiness card uses the same cached status. A recent registered
 preflight can attest to observed mounts and identities and report the configured
 number of parity levels. That number describes configuration. Last successful

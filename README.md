@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.9** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.10** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -25,6 +25,8 @@ grace interval has elapsed (15 minutes by default).
   A status page runs in the same container behind your authenticated Nginx proxy.
   Its SnapRAID card shows last sync/scrub outcomes, durations, scrub coverage,
   the last pre-sync scan and per-drive scheduled SMART health.
+  Error history below the drive tiles shows five incidents per page with error
+  counts and timestamps for verified repairs or operator clearance.
   A collapsed Scheduled tasks card shows configured Eastern timings and scrub mode; USB
   power status shows its cached active/standby state and mount status. A USB drive
   tile shows its latest cached SMART health using the array drive colors.
@@ -50,7 +52,9 @@ grace interval has elapsed (15 minutes by default).
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
   readings. SMART alerts list disks with issues or one all-disks-passed summary.
   Recovery Readiness shows cached integrity observations, their age, and gaps in evidence.
-  Supported OMV installations can enroll an exclusive writer set for [guarded automatic repair](docs/array-safety.md#enable-guarded-automatic-repair).
+  Supported OMV installations can enable guarded repair for up to five bad positions
+  on one disk. Pushover reports the repair outcome, and unresolved errors keep
+  maintenance paused. See [guarded automatic repair](docs/array-safety.md#enable-guarded-automatic-repair).
   See [array protection and SMART](docs/array-safety.md) and [notification setup](docs/maintenance.md#pushover-notifications).
   The repository includes all three guarded SnapRAID command scripts; the OMV
   installer registers the array and installs their shared engine. See the

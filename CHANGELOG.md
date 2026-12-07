@@ -3,6 +3,25 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.10 - 12.07.2026
+
+### Added
+
+- Report detected SnapRAID errors, the automatic fix outcome, and verification
+  results in Pushover alerts.
+- Show paginated SnapRAID error history below the dashboard drive tiles, with
+  counts, verification results and verified repair or operator clearance times.
+
+### Changed
+
+- Cap guarded automatic fixes at five distinct bad positions on one registered
+  disk. Larger or unrecoverable incidents stay held for manual intervention.
+
+### Fixed
+
+- Preserve repair details when SMART also requires review, and keep maintenance
+  held if the fix is skipped, fails, or leaves errors.
+
 ## 4.9 - 12.03.2026
 
 ### Added
