@@ -3,6 +3,25 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.11 - 12.07.2026
+
+### Added
+
+- Bundle the opt-in Music Manager read broker on OMV. It authenticates local
+  Unix peers and grants shared receipts for the existing array guards.
+
+### Changed
+
+- Give guarded maintenance priority over new music reads and allow existing
+  readers a bounded interval to drain.
+
+### Fixed
+
+- Recognize the idle broker during OMV upgrades and maintenance recovery while
+  retaining the existing checks for active jobs, holds, and busy locks.
+- Apply the 60-second resume grace after standalone guarded maintenance,
+  including after broker restarts and delayed writer exit.
+
 ## 4.10 - 12.07.2026
 
 ### Added
