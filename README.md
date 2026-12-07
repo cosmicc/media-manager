@@ -90,7 +90,8 @@ The scripts preserve settings, keys, journals and existing cleanup overrides.
 Run upgrades outside maintenance, USB backups and independent SMART checks; see
 [upgrade troubleshooting](INSTALL.md#future-upgrades) for busy lock errors.
 The optional [Music Manager read broker](docs/maintenance.md#read-only-music-manager-broker)
-requires separate enrollment and target verification.
+requires separate enrollment and target verification. It delays new reads
+after guarded maintenance until the resume grace has elapsed.
 For OMV backup status errors, see [backup setup and troubleshooting](docs/media-backup.md#upgrade-both-hosts).
 For existing installations, see the [v3.0 rename upgrade](docs/rename-upgrade.md):
 Docker now uses `media-manager`; saved state and helper filenames remain compatible.

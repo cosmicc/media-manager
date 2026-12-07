@@ -147,6 +147,14 @@ manual or scheduled array acquisition, exclusive intent stops new readers
 while registered readers drain. A drain timeout leaves the existing exclusive
 guard unacquired and fails the attempted handoff.
 
+An enrolled writer records a pending resume while acquiring its guard.
+After standalone maintenance, the broker starts the 60-second grace on
+the first eligible read request that can hold both shared guards. A surviving
+child can delay that observation. The record uses a monotonic timestamp tied
+to the current boot, so a broker restart retains the deadline and a reboot
+requires a new observation. A new enrollment also observes a full grace
+interval before granting reads.
+
 The root broker accepts one fixed `read-v1` request over a local
 `SOCK_SEQPACKET` socket from the enrolled non-root UID. It sends three
 descriptors on success, for the reader count, guarded SnapRAID lock, and

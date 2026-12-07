@@ -83,6 +83,8 @@ before changing either writer entry point or the installed helper bundle.
 Never start the broker as part of a normal install and never grant mutation
 leases. Preserve maintenance priority, the durable coordinator journal hold,
 and guard lifetime through the last admitted subprocess descriptor.
+Start standalone resume grace only after both guards can be acquired,
+and preserve the boot-bound observation across broker restarts.
 
 ## Schedule and USB status dashboard (v3.6)
 

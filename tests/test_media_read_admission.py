@@ -1,6 +1,8 @@
 """Exercise maintenance priority with real flock and Unix descriptor passing."""
 
 from array import array
+from dataclasses import replace
+import json
 from pathlib import Path
 import fcntl
 import os
@@ -13,7 +15,7 @@ import time
 import pytest
 
 from media_read_admission import (
-    AdmissionError, DENIED, GRANTED, REQUEST, ReadAdmission,
+    AdmissionError, DENIED, GRANTED, REQUEST, RESUME, ReadAdmission,
     maintenance_priority, prepare_reader_locks,
 )
 
@@ -28,7 +30,61 @@ def admission(tmp_path):
     for path in (array_locks / "media-array.lock", guarded, journal):
         path.touch(mode=0o600)
     prepare_reader_locks(array_locks)
-    return ReadAdmission(array_locks, guarded, journal, lambda: None)
+    return ReadAdmission(array_locks, guarded, journal, lambda: None, resume_grace_seconds=0)
+
+
+def test_resume_grace_starts_after_last_guard_and_survives_restart(admission, monkeypatch):
+    """Persist the hold through a lingering guard, restart, and later maintenance."""
+    now = 100 * 10**9
+    monkeypatch.setattr("media_read_admission.time.monotonic_ns", lambda: now)
+    with admission.hold():
+        pass
+    reader = replace(admission, resume_grace_seconds=60)
+    with admission.guarded_lock.open("rb") as guard:
+        with maintenance_priority(admission.array_directory):
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        now += 90 * 10**9
+        with pytest.raises(BlockingIOError), reader.hold():
+            pass
+    with pytest.raises(AdmissionError, match="resume grace"), reader.hold():
+        pass
+    now += 59 * 10**9
+    prepare_reader_locks(admission.array_directory)
+    restarted = replace(reader)
+    with pytest.raises(AdmissionError, match="resume grace"), restarted.hold():
+        pass
+    now += 10**9
+    with restarted.hold():
+        pass
+
+    with (admission.array_directory / "media-array.lock").open("rb") as guard:
+        with maintenance_priority(admission.array_directory):
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with pytest.raises(AdmissionError, match="resume grace"), restarted.hold():
+        pass
+
+
+def test_missing_resume_state_fails_closed(admission):
+    """Missing state cannot turn an existing enrollment into immediate access."""
+    (admission.array_directory / RESUME).unlink()
+    with pytest.raises(FileNotFoundError), admission.hold():
+        pass
+
+
+def test_old_boot_resume_deadline_cannot_allow_immediate_reads(admission, monkeypatch):
+    """A saved observation from another boot starts a new full grace period."""
+    path = admission.array_directory / RESUME
+    path.write_text(json.dumps({
+        "schema": 1, "boot": "11111111-1111-4111-8111-111111111111", "observed_ns": 1,
+    }))
+    now = 100 * 10**9
+    monkeypatch.setattr("media_read_admission.time.monotonic_ns", lambda: now)
+    reader = replace(admission, resume_grace_seconds=60)
+    with pytest.raises(AdmissionError, match="resume grace"), reader.hold():
+        pass
+    now += 60 * 10**9
+    with reader.hold():
+        pass
 
 
 def test_pending_maintenance_blocks_new_readers_and_drains_current_reader(admission):
@@ -126,7 +182,7 @@ def test_unauthorized_peer_and_unverified_journal_are_denied(admission):
     def refuse():
         raise AdmissionError("Unverified coordinator journal")
 
-    check = ReadAdmission(admission.array_directory, admission.guarded_lock, admission.journal_lock, refuse)
+    check = replace(admission, verify_idle=refuse)
     with pytest.raises(AdmissionError, match="Unverified"), check.hold():
         pass
     for path in (admission.guarded_lock, admission.journal_lock, admission.array_directory / "media-array.lock"):

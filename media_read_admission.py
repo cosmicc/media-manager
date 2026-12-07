@@ -5,20 +5,26 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
+import json
 import os
 from pathlib import Path
 import socket
 import stat
 import struct
 import time
+from uuid import UUID
+
+from media_backup_common import atomic_json
 
 
 INTENT = "music-admission-intent.lock"
 READERS = "music-admission-readers.lock"
+RESUME = "music-admission-resume.json"
 REQUEST = b"read-v1"
 GRANTED = b"read-v1:granted"
 DENIED = b"read-v1:denied"
 DRAIN_SECONDS = 60
+RESUME_GRACE_SECONDS = 60
 
 
 class AdmissionError(RuntimeError):
@@ -78,6 +84,51 @@ def prepare_reader_locks(array_directory: Path) -> None:
         os.fsync(parent)
     finally:
         os.close(parent)
+    with _lock(array_directory / INTENT, fcntl.LOCK_EX):
+        if not os.path.lexists(array_directory / RESUME):
+            _record_pending_resume(array_directory)
+
+
+def _record_pending_resume(array_directory: Path) -> None:
+    """Persist the intent to observe release before starting the resume grace."""
+    atomic_json(array_directory / RESUME, {"schema": 1, "boot": None, "observed_ns": None})
+
+
+def _check_resume_grace(array_directory: Path, grace_seconds: int) -> None:
+    """Start the grace only while both original guards can be held by a reader."""
+    path = array_directory / RESUME
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1
+        ):
+            raise AdmissionError("Untrusted maintenance resume record")
+        data = stream.read(513)
+    if len(data) > 512:
+        raise AdmissionError("Oversized maintenance resume record")
+    record = json.loads(data)
+    if not isinstance(record, dict) or set(record) != {"schema", "boot", "observed_ns"} or (
+        type(record["schema"]) is not int or record["schema"] != 1
+    ):
+        raise AdmissionError("Invalid maintenance resume record")
+    boot = str(UUID(Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
+    observed = record["observed_ns"]
+    previous_boot = record["boot"]
+    if not ((observed is None and previous_boot is None) or (
+        type(observed) is int and observed >= 0 and isinstance(previous_boot, str)
+        and str(UUID(previous_boot)) == previous_boot
+    )):
+        raise AdmissionError("Invalid maintenance resume record")
+    now = time.monotonic_ns()
+    if previous_boot != boot:
+        atomic_json(path, {"schema": 1, "boot": boot, "observed_ns": now})
+        observed = now
+    elif observed > now:
+        raise AdmissionError("Maintenance resume record is ahead of the monotonic clock")
+    if now - observed < grace_seconds * 1_000_000_000:
+        raise AdmissionError("Standalone maintenance resume grace is active")
 
 
 @contextmanager
@@ -110,6 +161,9 @@ def maintenance_priority(array_directory: Path, *, timeout: float = DRAIN_SECOND
                     raise AdmissionError("Music reader did not drain within the maintenance limit") from exc
                 time.sleep(min(remaining, 0.05))
         yield
+        # The caller acquired its original guard before leaving this context.
+        # Record the hold before it can work, including across a process crash.
+        _record_pending_resume(array_directory)
 
 
 @dataclass(frozen=True)
@@ -120,17 +174,19 @@ class ReadAdmission:
     guarded_lock: Path
     journal_lock: Path
     verify_idle: Callable[[], None]
+    resume_grace_seconds: int = RESUME_GRACE_SECONDS
 
     @contextmanager
     def hold(self) -> Iterator[tuple[int, int, int]]:
         """Acquire guards atomically against pending maintenance, with no media probes."""
         with ExitStack() as lease:
             with _lock(self.journal_lock, fcntl.LOCK_SH), _lock(
-                self.array_directory / INTENT, fcntl.LOCK_SH,
+                self.array_directory / INTENT, fcntl.LOCK_EX,
             ):
                 readers = lease.enter_context(_lock(self.array_directory / READERS, fcntl.LOCK_SH))
                 guarded = lease.enter_context(_lock(self.guarded_lock, fcntl.LOCK_SH, allow_sticky=True))
                 array_guard = lease.enter_context(_lock(self.array_directory / "media-array.lock", fcntl.LOCK_SH))
+                _check_resume_grace(self.array_directory, self.resume_grace_seconds)
                 self.verify_idle()
             yield readers, guarded, array_guard
 

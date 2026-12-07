@@ -3,7 +3,7 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
-## Unreleased - 12.05.2026
+## Unreleased - 12.07.2026
 
 ### Added
 
@@ -12,6 +12,10 @@ notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 ### Changed
 
 - Guarded array work takes priority over new music reads and waits for enrolled readers to drain within a bounded interval.
+
+### Fixed
+
+- Apply the 60-second resume grace after standalone guarded maintenance, including when an orphaned writer keeps a guard open or the broker restarts.
 
 ## 4.9 - 12.03.2026
 

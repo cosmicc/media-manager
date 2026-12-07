@@ -2303,7 +2303,9 @@ def music_read_broker(state_directory: Path, user: str) -> None:
         Workflow().require_no_integrity_hold()
         assert_no_snapraid()
 
-    admission = ReadAdmission(ARRAY_DIRECTORY, LOCK, state_directory / "lock", verify_idle)
+    admission = ReadAdmission(
+        ARRAY_DIRECTORY, LOCK, state_directory / "lock", verify_idle, APP_STARTUP_GRACE_SECONDS,
+    )
     serve_reads(
         admission, Path("/run/media-manager-music-admission/admission.sock"),
         account.pw_uid, account.pw_gid,
