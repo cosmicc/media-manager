@@ -95,6 +95,26 @@ class InstalledMaintenanceTests(InstallerFixture):
         self.assertEqual(report['status'], 'idle')
         self.assertIsNone(report['next_session'])
 
+    def test_installed_broker_command_imports_its_sidecar_and_requires_enrollment(self):
+        command = textwrap.dedent('''\
+            import os
+            import runpy
+            from pathlib import Path
+            import sys
+            from unittest.mock import patch
+
+            entry = Path(sys.argv[1])
+            sys.path.insert(0, str(entry.parent))
+            sys.argv = [str(entry), 'music-read-broker']
+            with patch.object(os, 'geteuid', return_value=0):
+                runpy.run_path(str(entry), run_name='__main__')
+        ''')
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', command, str(self.entry)],
+                                cwd=self.root, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('The Music Manager read broker could not start', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+
     def test_installed_backup_status_with_registered_enabled_configuration(self):
         report = self.installed_status({'media_backup': {
             'enabled': True,

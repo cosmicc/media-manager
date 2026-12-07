@@ -235,6 +235,8 @@ def backup_lock():
 @contextmanager
 def array_job_lock(directory: Path | None = None):
     """Share exclusion with guarded sync/scrub even for external manual launches."""
+    from media_read_admission import AdmissionError, maintenance_priority
+
     directory = ARRAY_LOCK_DIRECTORY if directory is None else directory
     descriptor = os.open(
         directory / "media-array.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
@@ -246,9 +248,12 @@ def array_job_lock(directory: Path | None = None):
             "Unsafe array/USB lock",
         )
         try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with maintenance_priority(directory):
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise BackupError("Another guarded array job is active") from exc
+        except AdmissionError as exc:
+            raise BackupError(str(exc)) from exc
         from media_backup_common import ACTIVE_LOCK_FDS
 
         ACTIVE_LOCK_FDS.add(stream.fileno())

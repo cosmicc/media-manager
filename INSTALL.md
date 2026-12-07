@@ -99,6 +99,9 @@ by setting `DRY_RUN=false` in `.env` and rerunning the media installer.
 For custom layouts, recovery, manual commands or uninstalling, use the
 [installation supplement](INSTALL_SUPPLEMENT.md) and [maintenance reference](docs/maintenance.md).
 
+If OMV already runs the Music Manager read broker, it can stay running while
+you install v4.11. Follow the [broker upgrade and restart steps](docs/maintenance.md#upgrade-omv-with-an-enrolled-broker).
+
 ## Optional weekly media backup
 
 Upgrade both hosts as above. On OMV, follow the [backup migration and setup

@@ -586,7 +586,10 @@ def managed_installation() -> bool:
 
 @contextmanager
 def guarded_lock(path: Path, audit=None):
-    """Hold the compatible protected inode without truncating, replacing or waiting."""
+    """Hold the original protected inode, allowing an enrolled reader to drain."""
+    from contextlib import nullcontext
+    from media_read_admission import AdmissionError, maintenance_priority
+
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(directory)
@@ -607,9 +610,16 @@ def guarded_lock(path: Path, audit=None):
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
                 f'Unsafe guarded lock: {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            intent = (
+                maintenance_priority(ARRAY_DIRECTORY)
+                if path in (LOCK, ARRAY_DIRECTORY / 'media-array.lock') else nullcontext()
+            )
+            with intent:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise GuardedError('Another guarded job or USB backup holds the array lock') from error
+        except AdmissionError as error:
+            raise GuardedError(str(error)) from error
         if audit:
             audit.write(f'PASS lock {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
         yield stream.fileno()

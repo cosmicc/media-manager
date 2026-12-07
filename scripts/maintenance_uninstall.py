@@ -27,6 +27,7 @@ else:
 
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from maintenance import CONTAINERS, registered_containers, USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE
+from media_read_admission import is_broker_command
 
 
 class Uninstaller:
@@ -112,17 +113,20 @@ class Uninstaller:
             raise InstallError("Unexpected files in " + str(path) + "; review manually before uninstalling")
         self.directories.append(path)
 
-    def processes(self) -> list[str]:
-        """Reject running helpers/SnapRAID without killing processes or guessing age."""
+    def processes(self, *, allow_music_broker: bool = False, proc_root: Path = Path('/proc')) -> list[str]:
+        """Identify running helpers, with a narrow exemption for OMV upgrades."""
         found = []
-        for process in Path("/proc").iterdir():
+        for process in proc_root.iterdir():
             if not process.name.isdigit() or int(process.name) == os.getpid():
                 continue
             try:
                 args = (process / "cmdline").read_bytes().split(b"\0")
             except (FileNotFoundError, ProcessLookupError):
                 continue
-            names = [Path(os.fsdecode(arg)).name for arg in args if arg]
+            arguments = [os.fsdecode(arg) for arg in args if arg]
+            if allow_music_broker and is_broker_command(arguments):
+                continue
+            names = [Path(arg).name for arg in arguments]
             if any(name in ("media-maintenance", "torrent-guard-maintenance", "snapraid", "snapraid-guarded-sync", "snapraid-guarded-scrub", "snapraid-guarded", "smartctl") for name in names):
                 found.append(process.name)
             elif "maintenance.py" in names and any(command in names for command in ("tick", "agent", "retry")):

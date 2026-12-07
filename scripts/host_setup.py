@@ -97,7 +97,8 @@ class UpgradeInstaller(Installer):
     def helper(self) -> None:
         """Validate the complete bundle before upgrading the sidecar, then entry point."""
         backup_definitions = ({'BackupError', 'atomic_json'}, {'HealthMonitor', 'parse_smart'}, {'Mirror', 'inventory'},
-                              {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'}, {'capture_manifest', 'verify_manifest'})
+                              {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'},
+                              {'capture_manifest', 'verify_manifest'}, {'ReadAdmission', 'maintenance_priority'})
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (GUARDED_HELPER, GUARDED_SOURCE, 0o644, {"Workflow", "load_settings"}),
@@ -280,7 +281,7 @@ def matching_guard_marker(state: dict, marker: dict | None) -> bool:
 def idle_setup(role: str, *, repair_held_helpers: bool = False):
     """Refuse upgrades during observed maintenance and serialize local setup runs."""
     checks = Uninstaller()
-    if checks.processes():
+    if checks.processes(allow_music_broker=role == 'omv'):
         raise InstallError("Maintenance/SnapRAID is running; rerun this installer after it finishes")
     private = Path("/var/lib/torrent-guard-maintenance" + ("-agent" if role == "media" else ""))
 
@@ -341,7 +342,7 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
                 current_marker = checks.json_data(Path(config['status_file']) if config else Path('/config/torrent-guard/maintenance.json'))
                 if not matching_guard_marker(state, current_marker):
                     raise InstallError("Guard hold changed during repair; operation withheld")
-            if checks.processes():
+            if checks.processes(allow_music_broker=role == 'omv'):
                 raise InstallError("Maintenance worker appeared during setup; operation withheld")
             if repair_held_helpers and role == 'omv':
                 from snapraid_guarded import guarded_lock, LOCK

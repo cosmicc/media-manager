@@ -127,6 +127,7 @@ def assert_workers_stopped(state: dict, *, proc_root: Path = Path('/proc')) -> N
     """Check kernel process observations and any recorded worker identity, failing closed."""
     from maintenance import MaintenanceError
     from media_backup_control import process_alive
+    from media_read_admission import is_broker_command
     ancestors = set()
     parent = os.getppid()
     for _ in range(64):
@@ -152,6 +153,8 @@ def assert_workers_stopped(state: dict, *, proc_root: Path = Path('/proc')) -> N
             if len(raw) > 65536:
                 raise MaintenanceError('Cannot verify an oversized process command line')
             arguments = [os.fsdecode(value) for value in raw.split(b'\0') if value]
+            if is_broker_command(arguments):
+                continue  # Read receipts remain subject to the locks held by recovery.
             if any(Path(value).name in {'media-maintenance', 'torrent-guard-maintenance'} for value in arguments) and any(
                     value in {'status', 'watch-array', 'backup-observe', 'backup-status', 'backup-power-status'} for value in arguments):
                 continue  # Read-only observers do not own writer exclusion.

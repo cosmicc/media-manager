@@ -454,6 +454,18 @@ class WorkerChecks(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 cancel.assert_workers_stopped({}, proc_root=self.root)
 
+    def test_idle_broker_is_not_a_recovery_worker(self):
+        process = self.root / '999999'
+        process.mkdir()
+        (process / 'comm').write_text('python3\n')
+        cmdline = process / 'cmdline'
+        cmdline.write_bytes(b'python3\0/usr/local/sbin/media-maintenance\0music-read-broker\0'
+                            b'--music-reader-user\0music-manager\0')
+        cancel.assert_workers_stopped({}, proc_root=self.root)
+        cmdline.write_bytes(b'python3\0/usr/local/sbin/media-maintenance\0retry\0music-read-broker\0')
+        with self.assertRaisesRegex(maintenance.MaintenanceError, 'worker remains active'):
+            cancel.assert_workers_stopped({}, proc_root=self.root)
+
     def test_live_recorded_worker_and_unknown_identity_refuse(self):
         identity = backup.process_identity(os.getpid())
         with self.assertRaises(maintenance.MaintenanceError):

@@ -191,6 +191,27 @@ class SetupLockTests(InstallerFixture):
                         self.fail('Active operations must prevent installation')
         self.assertFalse(self.setup.exists())
 
+    def test_idle_broker_allows_omv_upgrade_but_a_shared_reader_still_blocks_it(self):
+        proc_root = self.root / 'proc'
+        process = proc_root / '2332156'
+        process.mkdir(parents=True)
+        cmdline = process / 'cmdline'
+        cmdline.write_bytes(b'python3\0/usr/local/sbin/media-maintenance\0music-read-broker\0'
+                            b'--music-reader-user\0music-manager\0')
+        self.checks.processes.side_effect = lambda **kwargs: Uninstaller.processes(
+            self.checks, proc_root=proc_root, **kwargs)
+        self.assertEqual(self.checks.processes(), ['2332156'])  # Removal still refuses.
+        with host_setup.idle_setup('omv'):
+            self.assert_install_locked()
+        with self.array.open('rb') as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(InstallError, str(self.array)), host_setup.idle_setup('omv'):
+                self.fail('A live reader must prevent helper replacement')
+        cmdline.write_bytes(b'python3\0/usr/local/sbin/media-maintenance\0tick\0music-read-broker\0')
+        with self.assertRaisesRegex(InstallError, 'Maintenance/SnapRAID'), host_setup.idle_setup('omv'):
+            self.fail('An unrelated broker argument must not exempt the scheduler')
+        self.assert_released()
+
     def test_simultaneous_installer_refuses_without_releasing_first(self):
         with self.external_lock(self.setup):
             with self.assertRaisesRegex(InstallError, str(self.setup)):

@@ -42,7 +42,7 @@ GUARDED_SOURCE = SOURCE.with_name("snapraid_guarded.py")
 
 CANCEL_HELPER = "/usr/local/sbin/maintenance_cancel.py"
 
-BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power", "media_backup_verification")
+BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power", "media_backup_verification", "media_read_admission")
 
 
 class InstallError(RuntimeError):

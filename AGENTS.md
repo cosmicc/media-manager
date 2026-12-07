@@ -75,6 +75,22 @@ read-only and uses fixed fields, numeric observations and filename basenames.
 Run `tests/test_media_backup*.py` plus all root checks. Syntax-check all backup
 modules. Do not claim fixture tests validate the real SAT bridge, XFS, NFS or disks.
 
+## Music Manager read admission
+
+The opt-in broker uses the existing guarded SnapRAID and array/USB lock
+inodes. Read [the broker contract](docs/maintenance.md#read-only-music-manager-broker)
+before changing either writer entry point or the installed helper bundle.
+Never start the broker as part of a normal install and never grant mutation
+leases. Preserve maintenance priority, the durable coordinator journal hold,
+and guard lifetime through the last admitted subprocess descriptor.
+Start standalone resume grace only after both guards can be acquired,
+and preserve the boot-bound observation across broker restarts.
+OMV setup and recovery may exempt only the documented installed broker command
+from the worker scan. Retain the existing journal, backup and array lock checks
+and keep the uninstaller's live-broker refusal. Install the admission sidecar
+before replacing the helper. Leave service restart to the operator after upgrade.
+Run broker, setup-lock, cancellation and installed-helper tests plus root checks.
+
 ## Schedule and USB status dashboard (v3.6)
 
 The Scheduled tasks card below Download Removal Rules reads bounded `schedule`
