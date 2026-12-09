@@ -69,8 +69,9 @@ def legacy_registration(text: str, array: dict) -> dict:
             or array['parity'] != [{'name': 'parity:0', 'path': base + parity + '/snapraid.parity'}]
             or set(array['content']) != {path + '/snapraid.content' for path in [*expected.values(), base + parity]}):
         raise InstallError('Legacy guarded layout differs from current SnapRAID configuration')
+    # Retain the historical added setting when migrating an existing shell workflow.
     limits = {key: scalar(text, 'MAX_' + key.upper(), numeric=True)
-              for key in DEFAULT_LIMITS if key != 'relocated'}
+              for key in ('added', *DEFAULT_LIMITS) if key != 'relocated'}
     limits['relocated'] = limits['copied']
     return {'limits': limits, 'scrub_percent': scalar(text, 'SCRUB_PERCENT', numeric=True),
             'scrub_older_than_days': scalar(text, 'SCRUB_OLDER_THAN_DAYS', numeric=True),

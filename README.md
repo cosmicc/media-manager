@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v4.11** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v4.12** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -48,7 +48,7 @@ grace interval has elapsed (15 minutes by default).
   Independent OMV checks every 60 seconds alert on inaccessible array drives and
   recovery, including while scheduled sync/scrub is paused.
   See [continuous drive monitoring](docs/array-monitoring.md).
-  Pre-sync array/diff checks block suspicious changes;
+  Pre-sync array/diff checks cap changes to existing files and allow any number of additions.
   end-of-job SMART reports track disk health and hold apps on critical/incomplete
   readings. SMART alerts list disks with issues or one all-disks-passed summary.
   Recovery Readiness shows cached integrity observations, their age, and gaps in evidence.

@@ -226,8 +226,9 @@ operator clearance distinct. Test protocol bounds and desktop/mobile pagination.
   tests/test_guarded_adapter.py, tests/test_maintenance_array.py — read
   [array safety and SMART](docs/array-safety.md) before changing pre-sync gates,
   metric classification/history, health holds, shared-script adapters or recovery.
-  Retain all existing limits; add the 5% removed/updated guard to the final sync
-  boundary too. Blocked gates replace sync-start alerts with safe counts/reasons.
+  Report added counts without a cap. Enforce the six registered change limits
+  and the removed/updated percentage guard at both sync gates. Blocked gates
+  replace sync-start alerts with safe counts/reasons.
   Critical/incomplete required SMART checks latch review holds; only explicit
   retry rechecks health, without repeating completed jobs. Discover physical
   data/parity devices from the guarded array and verify identities. Never start
@@ -788,8 +789,10 @@ Read [registered guarded workflow](docs/guarded-snapraid.md) before changing
 `scripts/snapraid-guarded*` wrappers. These are installed by master OMV setup;
 there is no external script prerequisite. Native SnapRAID, initialized parity/
 content and the system configuration remain prerequisites. Configuration lives
-in root-owned mode-0600 `/etc/media-manager-snapraid.json`; retain UUIDs and all
-legacy policy. `scripts/templates/legacy-snapraid-guarded.sh` contains synthetic
+in root-owned mode-0600 `/etc/media-manager-snapraid.json`. Preserve UUIDs,
+scrub settings and the applicable limits. Accept existing registrations with the
+historical `added` limit and report only the six enforced limits.
+`scripts/templates/legacy-snapraid-guarded.sh` contains synthetic
 identities for exact normalized migration recognition only; never execute/install
 it or replace unknown operator code. Archive all originals privately first.
 

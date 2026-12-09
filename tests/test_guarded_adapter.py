@@ -139,6 +139,14 @@ class ShellGateTests(unittest.TestCase):
         self.assertTrue(result['passed'])
         self.assertEqual(result['config_path'], '/etc/snapraid.conf')
 
+    def test_legacy_added_limit_does_not_override_a_pass_or_mask_an_exit_failure(self):
+        legacy = self.run_gate(TEST_ADDED=5000)
+        self.assertEqual(legacy.returncode, 1)
+        report = checks.CommandResult(legacy.returncode, legacy.stdout, True)
+        self.assertFalse(checks.evaluate_pre_sync(report)['passed'])
+        report = checks.CommandResult(0, legacy.stdout, True)
+        self.assertTrue(checks.evaluate_pre_sync(report)['passed'])
+
     def test_unsafe_script_or_parent_is_refused(self):
         self.path.chmod(0o777)
         with patch('torrent_guard_array.GUARDED', self.path):
