@@ -3,6 +3,24 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.12 - 12.08.2026
+
+### Added
+
+- Regression coverage for 5,000 additions and mixed SnapRAID diffs.
+
+### Changed
+
+- Keep reporting added files while applying absolute limits only to removed,
+  updated, moved, copied, restored and relocated files. The removed-plus-updated
+  percentage check continues to use the existing protected file count.
+
+### Fixed
+
+- Allow guarded sync to proceed past the file-count checks for large batches of
+  new files. Existing bundled installations pick up the policy with the helper
+  upgrade and can keep their current registration.
+
 ## 4.11 - 12.07.2026
 
 ### Added

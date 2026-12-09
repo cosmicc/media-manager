@@ -20,6 +20,8 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from torrent_guard_array import DIFF_KEYS, DIFF_LIMIT_KEYS, LEGACY_DIFF_LIMIT_KEYS
+
 SETTINGS = Path('/etc/media-manager-snapraid.json')
 SNAPRAID = '/usr/bin/snapraid'
 LOG_DIRECTORY = Path('/var/log/snapraid-guarded')
@@ -28,8 +30,7 @@ SYSTEM_LOCK_DIRECTORY = Path('/run/lock')
 ARRAY_DIRECTORY = Path('/var/lib/torrent-guard-maintenance-array')
 FALLBACK_LOG_DIRECTORY = ARRAY_DIRECTORY / 'logs'
 WRAPPER_MARKER = '# media-manager bundled SnapRAID wrapper v1'
-DIFF_KEYS = ('equal', 'added', 'removed', 'updated', 'moved', 'copied', 'restored', 'relocated')
-DEFAULT_LIMITS = dict(added=250, removed=50, updated=100, moved=100,
+DEFAULT_LIMITS = dict(removed=50, updated=100, moved=100,
                       copied=250, restored=50, relocated=250)
 BAD_COUNT = re.compile(r'DANGER! In the array there are ([1-9][0-9]{0,11}) errors!')
 BAD_POSITION_LIST = re.compile(
@@ -543,7 +544,8 @@ def validate_settings(config: dict) -> dict:
                 and record['target'] != '/', 'Invalid registered mount identity')
         safe_path(record['target'])
     limits = config['limits']
-    require(set(limits) == set(DIFF_KEYS) - {'equal'} and
+    require(isinstance(limits, dict)
+            and set(limits) in (set(DIFF_LIMIT_KEYS), set(LEGACY_DIFF_LIMIT_KEYS)) and
             all(type(value) is int and 0 <= value < 10**12 for value in limits.values()),
             'Invalid registered file limits')
     for key, low, high in (('max_changed_percent', 1, 100), ('scrub_percent', 1, 100),
@@ -847,15 +849,17 @@ class Workflow:
         changes = sum(value for key, value in counts.items() if key != 'equal')
         require(not (state == 'equal' and changes or state == 'diff' and not changes),
                 'Diff state disagrees with change counts')
-        self.gate = dict(state=state, counts=counts, limits=self.config['limits'],
+        limits = {key: self.config['limits'][key] for key in DIFF_LIMIT_KEYS}
+        self.gate = dict(state=state, counts=counts, limits=limits,
                          max_percent=self.config['max_changed_percent'], config=self.config['config'])
         return self.gate
 
     def thresholds(self) -> None:
-        """Retain every original absolute limit and the final percentage guard."""
+        """Enforce registered limits for changes to existing files before writing."""
         require(self.gate is not None, 'No current locked gate')
         counts = self.gate['counts']
-        for key, limit in self.config['limits'].items():
+        for key in DIFF_LIMIT_KEYS:
+            limit = self.config['limits'][key]
             require(counts[key] <= limit, f'{key} exceeds registered limit {limit}')
         total = sum(counts[key] for key in ('equal', 'removed', 'updated', 'moved', 'restored', 'relocated'))
         require(not total or (counts['removed'] + counts['updated']) * 100

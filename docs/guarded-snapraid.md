@@ -43,9 +43,11 @@ unknown/custom code and wrapper arguments require review. Existing originals are
 archived by content hash under `/var/lib/torrent-guard-maintenance-array/` before
 replacement. Interrupted installs can resume; archives and registration are retained.
 
-Fresh defaults retain the previous conservative limits: added/copied/relocated
-250, removed/restored 50, updated/moved 100; removed+updated must stay below 5% of
-existing protected files. The denominator and exclusions match the existing array
+Fresh registrations allow any number of added files and cap copied/relocated
+at 250, removed/restored at 50 and updated/moved at 100. Removed+updated must
+stay below 5% of existing protected files by default. Bundled v4.12 helpers accept
+the historical `added` limit on disk and ignore it when checking a sync.
+The denominator and exclusions match the existing array
 safety policy. Scrub uses 8% and blocks older than ten days. `/recordings/` and
 `/downloads/` remain required excludes. Configuration must match the exact saved
 topology and nonempty metadata, with at least 1 GiB free for private operation logs.

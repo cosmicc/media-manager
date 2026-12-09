@@ -86,6 +86,10 @@ OMV setup also refuses an active USB backup or independent SMART check. A busy
 lock error identifies its path; wait for that operation to finish and rerun.
 Never delete lock files to force an installation.
 
+If a bundled SnapRAID sync is already held by the old added-file limit, follow
+the [held-helper upgrade and retry procedure](docs/guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair)
+with the v4.12 checkouts. Normal installation can follow once the hold clears.
+
 Version 3.7 replaces the host CLI with `media-maintenance` and migrates its
 managed SSH/sudo and scheduled commands. The old executable is removed only
 after successful local setup. Update any personal scripts to the new command.

@@ -126,7 +126,9 @@ if operation=='status':
 elif operation=='diff':
  changed=not any(row['operation']=='sync' for row in previous) or bool(os.environ.get('FIXTURE_CHANGE_AFTER_SYNC'))
  summary.update({key:'0' for key in ('added','removed','updated','moved','copied','restored','relocated')})
- summary['equal']='10000'; summary['added']='1' if changed else '0'
+ summary['equal']='10000'; summary['added']=os.environ.get('FIXTURE_ADDED','1') if changed else '0'
+ if changed:
+  summary.update(json.loads(os.environ.get('FIXTURE_DIFF_COUNTS','{}')))
  if os.environ.get('FIXTURE_HIGH_REMOVED'): summary['removed']='1000'
  if os.environ.get('FIXTURE_MISSING_COUNT'): del summary['updated']
  summary['exit']='diff' if changed else 'equal'; code=2 if changed else 0
@@ -348,6 +350,32 @@ class WorkflowTests(WorkflowFixture):
             with self.assertRaises(guarded.GuardedError):
                 workflow.scrub()
         self.assertEqual(self.operations(), ['status', 'diff'])
+
+    def test_large_additions_pass_preflight_and_final_sync_with_saved_legacy_limit(self):
+        self.config['limits']['added'] = 250
+        with patch.dict(os.environ, FIXTURE_ADDED='5000'), guarded.Workflow(self.config) as workflow:
+            report = workflow.check_sync()
+            self.assertEqual(report['counts']['added'], 5000)
+            self.assertNotIn('added', report['limits'])
+            self.assertTrue(evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 ' + json.dumps(report), True))['passed'])
+            workflow.sync()
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status'])
+        self.assertEqual(self.config['limits']['added'], 250)
+
+    def test_large_additions_do_not_bypass_other_absolute_or_percentage_limits(self):
+        cases = [({key: str(limit + 1)}, f'{key} exceeds registered limit')
+                 for key, limit in guarded.DEFAULT_LIMITS.items()]
+        cases.append(({'equal': '950', 'updated': '50'}, 'percentage reaches limit'))
+        for counts, message in cases:
+            with (self.subTest(counts=counts),
+                  patch.dict(os.environ, FIXTURE_ADDED='5000', FIXTURE_DIFF_COUNTS=json.dumps(counts)),
+                  guarded.Workflow(self.config) as workflow):
+                with self.assertRaisesRegex(guarded.GuardedError, message):
+                    workflow.sync()
+                result = evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 ' + json.dumps(workflow.gate), True))
+                self.assertFalse(result['passed'])
+                self.assertEqual(result['counts']['added'], 5000)
+        self.assertNotIn('sync', self.operations())
 
     def test_changes_after_sync_block_scrub_despite_reused_healthy_status(self):
         with guarded.Workflow(self.config) as workflow:
