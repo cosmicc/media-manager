@@ -3,6 +3,24 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 4.13 - 12.10.2026
+
+### Added
+
+- Regression coverage for large move batches and the 100/101 removal boundary.
+
+### Changed
+
+- Report moved files without a count cap and enforce a 100-file removal cap at
+  both bundled sync checks. Continue using the configured limits for updated,
+  copied, restored and relocated files and the removed-plus-updated percentage
+  check.
+
+### Fixed
+
+- Apply the current policy to existing bundled registrations with older move
+  or removal limits, without editing the private registration.
+
 ## 4.12 - 12.08.2026
 
 ### Added

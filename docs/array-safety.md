@@ -28,15 +28,15 @@ and SMART/coverage discovery use the registered SnapRAID configuration. A
 conflicting explicit `snapraid_config` setting blocks the gate. Legacy scripts
 not yet migrated retain their existing separate read-only coordinator gate.
 
-In v4.12, the bundled engine reports additions and allows any number of added
-files through the count checks. It enforces these six absolute limits, using
-the saved operator values when present.
+The v4.13 bundled engine reports added and moved files without applying a count
+cap. The 100-file removal cap applies to new and existing registrations. For
+updated, copied, restored and relocated files, existing registrations use their
+saved values.
 
-| Change | Default maximum |
+| Change | Maximum for a fresh registration |
 |---|---:|
-| Removed | 50 |
+| Removed | 100 |
 | Updated | 100 |
-| Moved | 100 |
 | Copied | 250 |
 | Restored | 50 |
 | Relocated | 250 |
@@ -44,9 +44,8 @@ the saved operator values when present.
 The percentage rule defaults to blocking when **removed + updated reaches 5%** of the
 existing protected file count. The denominator is equal + removed + updated +
 moved + restored + relocated. Added and copied files are excluded from this denominator.
-For example, 50 removals from 1,000
-existing files blocks at exactly 5%, even though 50 is within the original
-absolute removal limit. Use the [bundled workflow upgrade](guarded-snapraid.md)
+For example, 50 removals out of 1,000 existing files trigger the 5% block
+even though the count is within the 100-file removal cap. Use the [bundled workflow upgrade](guarded-snapraid.md)
 to apply the new policy to a host still running a legacy shell script.
 
 Passing checks add equal/added/removed/updated/moved/copied/restored/relocated

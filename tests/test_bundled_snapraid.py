@@ -351,20 +351,31 @@ class WorkflowTests(WorkflowFixture):
                 workflow.scrub()
         self.assertEqual(self.operations(), ['status', 'diff'])
 
-    def test_large_additions_pass_preflight_and_final_sync_with_saved_legacy_limit(self):
-        self.config['limits']['added'] = 250
-        with patch.dict(os.environ, FIXTURE_ADDED='5000'), guarded.Workflow(self.config) as workflow:
-            report = workflow.check_sync()
-            self.assertEqual(report['counts']['added'], 5000)
-            self.assertNotIn('added', report['limits'])
-            self.assertTrue(evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 ' + json.dumps(report), True))['passed'])
-            workflow.sync()
-        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status'])
-        self.assertEqual(self.config['limits']['added'], 250)
+    def test_large_additions_and_moves_pass_with_old_registrations_and_100_removals(self):
+        for legacy_added in ({}, {'added': 250}):
+            with self.subTest(legacy_added=legacy_added):
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
+                limits = dict(guarded.DEFAULT_LIMITS, removed=50, moved=100, **legacy_added)
+                self.config['limits'] = limits.copy()
+                counts = json.dumps({'moved': '5000', 'removed': '100'})
+                with (patch.dict(os.environ, FIXTURE_ADDED='5000', FIXTURE_DIFF_COUNTS=counts),
+                      guarded.Workflow(self.config) as workflow):
+                    report = workflow.check_sync()
+                    self.assertEqual(report['counts']['added'], 5000)
+                    self.assertEqual(report['counts']['moved'], 5000)
+                    self.assertEqual(report['counts']['removed'], 100)
+                    self.assertEqual(report['limits'], guarded.DEFAULT_LIMITS)
+                    result = evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 ' + json.dumps(report), True))
+                    self.assertTrue(result['passed'])
+                    workflow.sync()
+                self.assertEqual(self.config['limits'], limits)
+                self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status'])
 
-    def test_large_additions_do_not_bypass_other_absolute_or_percentage_limits(self):
-        cases = [({key: str(limit + 1)}, f'{key} exceeds registered limit')
-                 for key, limit in guarded.DEFAULT_LIMITS.items()]
+    def test_large_additions_and_moves_do_not_bypass_absolute_or_percentage_limits(self):
+        self.config['limits'].update(removed=250, updated=80, copied=225, restored=40, relocated=200)
+        effective_limits = dict(self.config['limits'], removed=100)
+        cases = [({'moved': '5000', key: str(limit + 1)}, f'{key}={limit + 1} exceeds limit {limit}')
+                 for key, limit in effective_limits.items()]
         cases.append(({'equal': '950', 'updated': '50'}, 'percentage reaches limit'))
         for counts, message in cases:
             with (self.subTest(counts=counts),
@@ -374,6 +385,7 @@ class WorkflowTests(WorkflowFixture):
                     workflow.sync()
                 result = evaluate_pre_sync(CommandResult(0, 'TG_DIFF_V1 ' + json.dumps(workflow.gate), True))
                 self.assertFalse(result['passed'])
+                self.assertIn(message.replace('percentage reaches limit', 'reaches 5%'), result['reason'])
                 self.assertEqual(result['counts']['added'], 5000)
         self.assertNotIn('sync', self.operations())
 

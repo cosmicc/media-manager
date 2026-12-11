@@ -60,8 +60,9 @@ jobs, and enables one coordinated OMV job. Sonarr/Radarr stop at 2am Eastern
 Monday scrub. Automatic catch-up adds daily scrubs above 20% unscrubbed and
 returns to weekly at 5% or less. Apps stay stopped through planned jobs and
 resume after success. Existing guarded scrub limits remain in effect.
-qBittorrent keeps running. Pre-sync checks retain your script's limits and add a
-5% removal/update guard. End-of-job SMART checks hold restoration on critical or
+qBittorrent keeps running. The bundled pre-sync checks allow any number of added
+or moved files, cap removals at 100, and use saved limits for updated, copied,
+restored and relocated files. The removal/update percentage guard defaults to 5%. End-of-job SMART checks hold restoration on critical or
 incomplete health. The installer migrates the recognized legacy scripts into
 private array registration and archives their exact originals; unknown customized
 scripts require review. It never reformats, initializes parity or starts a sync.
@@ -86,9 +87,12 @@ OMV setup also refuses an active USB backup or independent SMART check. A busy
 lock error identifies its path; wait for that operation to finish and rerun.
 Never delete lock files to force an installation.
 
-If a bundled SnapRAID sync is already held by the old added-file limit, follow
-the [held-helper upgrade and retry procedure](docs/guarded-snapraid.md#v46-locks-diagnostics-and-held-helper-repair)
-with the v4.12 checkouts. Normal installation can follow once the hold clears.
+The v4.13 helpers apply the new file-count limits when they read your existing
+registration. If an old limit already put sync on hold, follow the
+[held-helper upgrade and retry procedure](docs/guarded-snapraid.md#repair-an-existing-failed-hold-without-restarting-apps)
+with the current checkouts. To close the session and wait for the next daily
+slot, see [maintenance cancellation](docs/maintenance-cancellation.md).
+Normal installation can follow once the hold clears.
 
 Version 3.7 replaces the host CLI with `media-maintenance` and migrates its
 managed SSH/sudo and scheduled commands. The old executable is removed only
