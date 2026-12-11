@@ -23,8 +23,9 @@ import time
 GUARDED = Path('/usr/local/sbin/snapraid-guarded')
 SMARTCTL = '/usr/sbin/smartctl'
 DIFF_KEYS = ('equal', 'added', 'removed', 'updated', 'moved', 'copied', 'restored', 'relocated')
-DIFF_LIMIT_KEYS = DIFF_KEYS[2:]
-LEGACY_DIFF_LIMIT_KEYS = DIFF_KEYS[1:]
+DIFF_LIMIT_KEYS = ('removed', 'updated', 'copied', 'restored', 'relocated')
+DIFF_LIMIT_KEY_SETS = (frozenset(DIFF_LIMIT_KEYS), frozenset(DIFF_KEYS[2:]), frozenset(DIFF_KEYS[1:]))
+REMOVED_FILE_LIMIT = 100
 APP_ID = 0x54474148
 WATCH_CRON = '/etc/cron.d/torrent-guard-array-watch'
 WATCH_DIRECTORY = Path('/var/lib/torrent-guard-array-watch')
@@ -308,7 +309,8 @@ def evaluate_pre_sync(result: CommandResult, max_percent: int = 5, expected_conf
                     or data['max_percent'] != max_percent
                     or not isinstance(data['counts'], dict) or set(data['counts']) != set(DIFF_KEYS)
                     or not isinstance(data['limits'], dict)
-                    or set(data['limits']) not in (set(DIFF_LIMIT_KEYS), set(LEGACY_DIFF_LIMIT_KEYS))
+                    or data['limits'].keys() not in DIFF_LIMIT_KEY_SETS
+                    or ('moved' not in data['limits'] and data['limits']['removed'] != REMOVED_FILE_LIMIT)
                     or any(type(value) is not int or not 0 <= value < 10**12
                            for value in [*data['counts'].values(), *data['limits'].values()])):
                 raise ValueError('invalid gate report')
@@ -323,8 +325,10 @@ def evaluate_pre_sync(result: CommandResult, max_percent: int = 5, expected_conf
                 raise ValueError('contradictory diff state/counts')
             total = sum(counts[key] for key in ('equal', 'removed', 'updated', 'moved', 'restored', 'relocated'))
             destructive = counts['removed'] + counts['updated']
-            failures = [f'{key}={counts[key]} exceeds limit {data["limits"][key]}' for key in DIFF_LIMIT_KEYS
-                        if counts[key] > data['limits'][key]]
+            # Older guarded scripts still apply their own moved-file and removal limits.
+            limits = data['limits']
+            failures = [f'{key}={counts[key]} exceeds limit {limits[key]}' for key in DIFF_KEYS[2:]
+                        if key in limits and counts[key] > limits[key]]
             if total and destructive * 100 >= max_percent * total:
                 failures.append(f'removed+updated={destructive} of {total} existing files reaches {max_percent}%')
             if failures:

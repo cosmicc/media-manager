@@ -43,12 +43,14 @@ unknown/custom code and wrapper arguments require review. Existing originals are
 archived by content hash under `/var/lib/torrent-guard-maintenance-array/` before
 replacement. Interrupted installs can resume; archives and registration are retained.
 
-Fresh registrations allow any number of added files and cap copied/relocated
-at 250, removed/restored at 50 and updated/moved at 100. Removed+updated must
-stay below 5% of existing protected files by default. Bundled v4.12 helpers accept
-the historical `added` limit on disk and ignore it when checking a sync.
-The denominator and exclusions match the existing array
-safety policy. Scrub uses 8% and blocks older than ten days. `/recordings/` and
+Bundled v4.13 helpers report added and moved files without a count cap and limit
+removals to 100. Fresh registrations cap copied/relocated at 250, restored at 50
+and updated at 100. Existing registrations retain their saved values on disk.
+The helpers accept legacy `added` and `moved` fields, apply the 100-file removal
+limit regardless of the stored value, and use saved limits for updated, copied,
+restored and relocated files. Removed+updated must stay below 5% of existing
+protected files by default. See the [array safety policy](array-safety.md) for
+the percentage denominator and exclusions. Scrub uses 8% and blocks older than ten days. `/recordings/` and
 `/downloads/` remain required excludes. Configuration must match the exact saved
 topology and nonempty metadata, with at least 1 GiB free for private operation logs.
 The installer never rewrites the native SnapRAID configuration to satisfy checks.
