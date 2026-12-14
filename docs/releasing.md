@@ -42,3 +42,7 @@ Update that existing GitHub Release's target, changelog notes and Latest flag wi
 an unconditional force push. Refresh the local tag explicitly and repeat all
 tag, release-ID/target, stable Latest and source-archive file/mode checks. A green
 workflow with “release already exists” alone is not evidence of a rerelease.
+
+## Library management (v5.0)
+
+For library changes, include the isolated PostgreSQL TLS tests, verify the host-only bundle and preview approval, and exercise the dashboard in both browser sizes. See [library operations](library.md).

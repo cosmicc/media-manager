@@ -554,3 +554,7 @@ for its current session. OMV owns worker/array checks and cancellation recovery.
 Preserve dialog initial Keep Maintenance focus, Escape/dismissal, disabled submit
 until confirmation, uncertain transport feedback, textContent rendering and the
 approved palette. See [cancellation](maintenance-cancellation.md).
+
+## Library management (v5.0)
+
+The media-host agent validates a nonce and a fixed count-only library summary before writing media-library-status.json. The HTTP route reads at most 4096 bytes. No credentials, titles, file paths, job controls or database access reach the browser. See [library operations](library.md).

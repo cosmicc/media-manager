@@ -454,7 +454,8 @@ class StatusHandler(BaseHTTPRequestHandler):
             from guard import removal_reference
             payload["removal_rules"] = removal_reference()
             if self.server.state_db is not None:
-                from maintenance import read_maintenance
+                from maintenance import read_maintenance, read_library_status
+                payload['library'] = read_library_status(self.server.state_db)
                 payload["maintenance"] = read_maintenance(self.server.state_db)
                 from records import view
                 from status_report import journal_data, private_text

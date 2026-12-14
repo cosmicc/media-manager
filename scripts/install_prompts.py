@@ -9,6 +9,16 @@ import sys
 
 
 PROMPT_HELP = {
+    "LIBRARY_ENABLE": "OMV only. Enter y for PostgreSQL inventory and weekly library management. Enter skips enrollment. The first scan is inventory-only.",
+    "LIBRARY_ROOT": "On OMV use findmnt and ls to locate the existing movies or tv_shows folder under video. Enter an absolute path without quotes or accept the displayed backup source.",
+    "LIBRARY_USER": "Use id USER on OMV. Choose a non-root account whose primary group or UID can read videos. The default nobody requires publicly readable files. No privileges will be changed.",
+    "LIBRARY_URL": "Use the app base URL reachable from OMV, including any URL base from Settings > General. Prefer trusted HTTPS. HTTP sends keys in clear text and requires a trusted isolated network.",
+    "LIBRARY_SECRET": "For an app key use Settings > General > Security. For provisioning use the one-time central PostgreSQL account password. Entry is hidden. Only app keys are retained.",
+    "LIBRARY_CHOICE": "Choose the number shown by the app. Match the same library under Settings > Media Management. Quality profiles apply only when registering new titles.",
+    "LIBRARY_DB": "Use your central PostgreSQL server connection settings. Supply its certificate hostname and TCP port. Enter accepts port 5432. Database name is media_manager.",
+    "LIBRARY_CA": "On OMV use the absolute path to the trusted issuing CA PEM, or Enter for the system trust bundle. The server name and certificate must verify.",
+    "LIBRARY_ADMIN": "Use a temporary PostgreSQL provisioning account with CREATEDB, CREATEROLE and access to postgres and media_manager. The installer creates the database and roles. The account is never saved.",
+    "LIBRARY_APPROVE": "Review sudo media-maintenance library-review first. ENABLE permits registration, quarantine, seven-day expiry and monitored repair searches starting next Sunday at 06:00 Eastern. Other input leaves inventory only.",
     "INSTALL_HOST_ROLE": (
         "Choose the server you are currently logged into. Run hostname here to check its name. "
         "Enter 1 for the media Docker host running Sonarr/Radarr, or 2 for the OpenMediaVault "

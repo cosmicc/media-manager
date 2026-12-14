@@ -3,6 +3,28 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.0 - 12.14.2026
+
+### Added
+
+- Optional OMV library inventory, central PostgreSQL provisioning and read-only
+  catalog views for other applications. Select live Sonarr and Radarr profiles
+  during installation.
+- Weekly duplicate and extra cleanup, alternate edition and subtitle protection,
+  seven-day quarantine, playback sampling, targeted monitored replacement
+  searches, dashboard metrics and Pushover summaries.
+
+### Changed
+
+- The OMV installer schedules an inventory-only preview. Explicit approval
+  enables weekly changes after maintenance. Guard keeps its local download
+  journal and receives only cached library counts.
+
+### Fixed
+
+- Prevent overlapping multi-episode releases and unknown playback results
+  from being treated as safe duplicate removals during library reconciliation.
+
 ## 4.13 - 12.10.2026
 
 ### Added

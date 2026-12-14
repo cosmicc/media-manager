@@ -861,6 +861,7 @@ function renderSchedule(data) {
   }
   const clock = minute => `${String(Math.floor(minute/60)).padStart(2,"0")}:${String(minute%60).padStart(2,"0")}`;
   const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  if (data.library) row("Library scan", data.library.mode === "preview" ? "Inventory only · waiting for approval on OMV" : "Sunday at 06:00 · waits for maintenance");
   if (schedule) {
     row("Maintenance hold", `Daily at ${clock(schedule.hold_minute)} · stop Sonarr/Radarr; qBittorrent continues.`);
     row("SnapRAID sync", `Daily at or after ${clock(schedule.sync_minute)} · requires successful preflight and confirmed app hold.`);
@@ -888,7 +889,42 @@ function renderSchedule(data) {
   row("Dashboard refresh", "Every 10 seconds · cached status only");
 }
 
+function renderLibrary(library, now) {
+  const metrics = $("library-metrics"), counts = $("library-counts");
+  metrics.replaceChildren();
+  counts.replaceChildren();
+  $("library-details").hidden = !library;
+  const state = $("library-state"), observed = $("library-observed");
+  if (!library) {
+    state.textContent = "Awaiting inventory";
+    observed.textContent = "No library report available.";
+    return;
+  }
+  const preview = library.mode === "preview";
+  const stale = now - library.updated > 8 * 86400 || library.updated > now + 60;
+  state.textContent = (preview ? "Inventory only" : "Automatic cleanup") + (stale ? " · stale" : "");
+  observed.replaceChildren("Last scan ", stamp(library.updated), preview ? " · Review on OMV before enabling changes." : " · Seven-day minimum quarantine.");
+  function field(container, label, value) {
+    const item = node("div", undefined, "backup-metric");
+    item.append(node("dt", label), node("dd", value ?? "—"));
+    container.append(item);
+  }
+  for (const [label, key] of [["Movies", "movies"], ["Series", "tv_series"], ["Episodes", "tv_episodes"],
+    ["For review", "review"], ["Pending repairs", "repairs"]]) field(metrics, label, library[key]?.toLocaleString());
+  field(metrics, "Video size", size(library.bytes));
+  for (const [label, key] of [["Files", "media_files"], ["Seasons", "tv_seasons"], ["Subtitles", "subtitles"],
+    ["Missing movies", "missing_movies"], ["Missing seasons", "missing_seasons"], ["Missing episodes", "missing_episodes"],
+    ["Playback checks", "checked"], ["Damaged videos", "damaged"], ["Duplicates", "duplicate"], ["Duplicate seasons", "duplicate_seasons"],
+    ["Empty folders", "empty"], ["Empty folders removed", "pruned"], ["Video extras", "extra"], ["Supporting files", "sidecar"], ["Proposed registrations", "registrations"],
+    ["Registered", "registered"], ["Moved to quarantine", "moved"], ["Deferred", "deferred"],
+    ["Interrupted captures", "interrupted"], ["Failed or uncertain repairs", "failed"]]) field(counts, label, library[key]?.toLocaleString());
+  field(counts, "Quarantine size", size(library.quarantined));
+  field(counts, "Released (estimate)", size(library.released));
+  field(counts, "Elapsed", backupDuration(library.elapsed));
+}
+
 function render(data) {
+  renderLibrary(data.library, data.served_at || Date.now()/1000);
   current = data;
   renderSchedule(data);
   renderSnapraid(data.maintenance, data.served_at || Date.now()/1000);

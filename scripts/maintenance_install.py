@@ -42,6 +42,8 @@ GUARDED_SOURCE = SOURCE.with_name("snapraid_guarded.py")
 
 CANCEL_HELPER = "/usr/local/sbin/maintenance_cancel.py"
 
+LIBRARY_MODULES = ("library_database", "library_files", "library_arr", "library_plan", "library_repair", "library_service")
+
 BACKUP_MODULES = ("media_backup_common", "media_backup_health", "media_backup", "media_backup_control", "media_backup_migration", "media_backup_power", "media_backup_verification", "media_read_admission")
 
 
