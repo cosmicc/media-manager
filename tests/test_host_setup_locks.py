@@ -25,6 +25,11 @@ class SetupLockTests(InstallerFixture):
         super().setUp()
         self.host_os = SimpleNamespace(**vars(os))
         self.host_os.geteuid = lambda: 0
+        def owned_descriptor(fd):
+            fields = list(os.fstat(fd))
+            fields[4] = 0
+            return os.stat_result(fields)
+        self.host_os.fstat = owned_descriptor
         self.checks = Uninstaller(self.paths, output=Mock())
         self.checks.processes = Mock(return_value=[])
         self.backup_path = self.paths.path('/run/lock/omv-media-backup.lock')
@@ -295,6 +300,99 @@ class SetupLockTests(InstallerFixture):
         library.assert_called_once_with(install.call_args.args[0], False)
         self.assert_released()
 
+
+    def paused_library(self):
+        """Create the same private waiting record on both sides of installer re-exec."""
+        from scripts.library_upgrade import STATE, SETUP_REASON
+        state = self.paths.path(str(STATE))
+        state.mkdir(mode=0o700, parents=True)
+        (state / "progress.json").write_text(json.dumps(dict(stage="Waiting", reason=SETUP_REASON)))
+        (state / "control.json").write_text('{"enabled":false,"reviewed":false}')
+        return state
+
+    def test_paused_scan_restarts_once_after_fast_forward_and_all_lock_releases(self):
+        state = self.paused_library()
+        events = []
+
+        def restart():
+            self.assert_released()
+            descriptor = os.open(state, os.O_DIRECTORY)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(descriptor)
+            events.append("resume")
+
+        def updated_python(executable, arguments):
+            self.assert_released()
+            self.assertEqual(events, [])
+            with patch.object(sys, "argv", arguments[1:]):
+                self.assertEqual(host_setup.main(), 0)
+
+        with (
+            patch.object(sys, "argv", ["install.py", "omv"]),
+            patch.object(host_setup, "os", self.host_os),
+            patch.object(host_setup, "update_checkout", return_value=True),
+            patch.object(host_setup.os, "execv", side_effect=updated_python),
+            patch.object(host_setup, "install_omv", side_effect=lambda installer: events.append("install")),
+            patch("scripts.library_install.install_library", side_effect=lambda *args: events.append("library")),
+            patch("scripts.library_upgrade.resume_library", side_effect=restart),
+        ):
+            self.assertEqual(host_setup.main(), 0)
+        self.assertEqual(events, ["install", "library", "resume"])
+
+    def test_no_immediate_resume_after_failure_or_for_an_idle_library(self):
+        state = self.paused_library()
+        with (
+            patch.object(sys, "argv", ["install.py", "omv", "--no-update"]),
+            patch.object(host_setup, "os", self.host_os),
+            patch.object(host_setup, "install_omv", side_effect=InstallError("failure")) as install,
+            patch("scripts.library_install.install_library"),
+            patch("scripts.library_upgrade.resume_library") as restart,
+            patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            self.assertEqual(host_setup.main(), 1)
+            self.assert_released()
+            install.side_effect = None
+            (state / "progress.json").unlink()
+            self.assertEqual(host_setup.main(), 0)
+            restart.assert_not_called()
+
+    def test_playback_child_then_music_reader_drain_before_installation(self):
+        self.paused_library()
+        self.private.mkdir(mode=0o700, parents=True)
+        self.journal.touch(mode=0o600)
+        with self.journal.open("rb") as child, self.array.open("rb") as reader:
+            fcntl.flock(child, fcntl.LOCK_EX)
+            fcntl.flock(reader, fcntl.LOCK_SH)
+
+            def release(_seconds):
+                if not child.closed:
+                    child.close()
+                else:
+                    self.assert_locked(self.journal)
+                    reader.close()
+
+            with patch("scripts.maintenance_uninstall.time.sleep", side_effect=release):
+                with host_setup.idle_setup("omv") as paused:
+                    self.assertTrue(paused)
+                    self.assert_install_locked()
+        self.assert_released()
+
+    def test_failed_maintenance_or_competing_worker_prevents_pause(self):
+        self.paused_library()
+        self.private.mkdir(mode=0o700, parents=True)
+        state = self.private / "state.json"
+        state.write_text('{"schema":1,"active":true,"jobs":{"sync":"failed"}}')
+        with patch("scripts.library_upgrade.pause_library") as pause:
+            with self.assertRaises(InstallError), host_setup.idle_setup("omv"):
+                self.fail("held maintenance")
+            state.unlink()
+            self.checks.processes.return_value = ["123", "456"]
+            with patch("scripts.library_upgrade.library_tick", side_effect=lambda pid: pid == "123"):
+                with self.assertRaises(InstallError), host_setup.idle_setup("omv"):
+                    self.fail("other workers active")
+            pause.assert_not_called()
 
     def held_state(self):
         """Create a failed journal whose saved recovery information must stay byte-identical."""

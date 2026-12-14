@@ -355,7 +355,13 @@ An error may leave partial configuration; the installer does not claim all
 settings are unchanged. Repeating setup reuses a verified disabled coordinator.
 The new-object behavior follows the [OMV database API](https://github.com/openmediavault/openmediavault/blob/7.x/deb/openmediavault/usr/lib/python3/dist-packages/openmediavault/config/database.py).
 
-Both hosts refuse upgrades during observed maintenance or busy journal locks.
+Both hosts refuse upgrades during observed maintenance or unresolved lock
+contention. Normal OMV setup can [pause library inventory](library.md#installer-pause-and-restart)
+after acquiring the setup lock. It reserves the enrolled library worker slot
+before taking the journal. After a scan pause, setup allows up to 60 seconds
+each for inherited journal locks and outstanding array readers to drain.
+The journal excludes new broker admissions during the array wait. The
+installer rechecks processes and journal state before replacing helpers.
 OMV setup holds the setup lock, maintenance journal, existing watcher lock,
 standalone-compatible backup lock, and existing array writer lock, in that order.
 The backup lock at `/run/lock/omv-media-backup.lock` is created if absent and

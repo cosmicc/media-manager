@@ -102,10 +102,31 @@ maintenance session. Guard's download dry run is independent of library approval
 
 Starting with v5.3, the OMV library worker shares inventory and playback
 checks with the enrolled Music Manager reader. Upgrade both hosts as below.
-Let the old library worker finish or yield before OMV setup. Check
-`sudo media-maintenance library-status` first. No database migration,
-new approval or Music Manager update is required. Follow the
+No database migration, new approval or Music Manager update is required. Follow the
 [broker restart steps](docs/maintenance.md#upgrade-omv-with-an-enrolled-broker).
+
+## Upgrade during a library scan
+
+Upgrade the media host first with `sudo ./install.sh`. On OMV, versions
+before 5.4 can refuse a running scanner before fetching the new installer.
+For this first upgrade, fast-forward the clean `main` checkout as its owner
+before launching setup. For a root-owned OMV checkout, run these commands
+in order. Each sudo command can prompt for your administrator password.
+
+```bash
+cd /opt/media-manager
+sudo git pull --ff-only
+sudo ./install.sh
+sudo media-maintenance library-status
+```
+
+For subsequent upgrades use the normal launcher. The installer pauses
+inventory at a safe boundary and requests an immediate restart with the
+installed helper after success. Saved playback results are reused. A 5.2 or
+5.3 worker can be interrupted only during verified inventory-only playback.
+An older enabled worker must finish or yield. See [pause and restart
+details](docs/library.md#installer-pause-and-restart). Do not use
+`--enable-library` to resume an inventory.
 
 ## Future upgrades
 

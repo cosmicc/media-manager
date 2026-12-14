@@ -63,6 +63,16 @@ exclusive guards. Test child inheritance, handoff failure, review-only
 passes, repairs and resume grace with the library and broker suites.
 See [library coordination](docs/library.md#concurrent-music-manager-reads).
 
+For v5.4 normal OMV setup, read [installer pause and restart](docs/library.md#installer-pause-and-restart).
+Keep the worker slot between setup and journal locks. Use cooperative scan
+checkpoints, a bounded drain and a fresh installed tick after successful
+setup and lock release. Only the pinned 5.2/5.3 read-only playback preview
+can receive a pidfd signal. Never signal an enabled or unidentified worker.
+Preserve controls, receipts, schedules, active holds, playback cache and
+rechecks across installer re-exec. Test `scripts/library_upgrade.py` with
+the library, setup-lock and uninstall suites. Keep ordinary uninstallation,
+approval and held-helper repair outside the automatic resume path.
+
 ## Integrated USB media backup (v3.0)
 
 Read [media backup workflow](docs/media-backup.md) before changing its engine,
