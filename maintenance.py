@@ -221,6 +221,38 @@ def elapsed_time(seconds: int) -> str:
     return f"{seconds}sec"
 
 
+LIBRARY_COUNTS = frozenset((
+    "videos", "bytes", "movies", "tv_series", "tv_seasons", "tv_episodes", "media_files",
+    "subtitles", "checked", "damaged", "missing_movies", "missing_episodes", "missing_seasons",
+    "duplicate", "duplicate_seasons", "empty", "pruned", "sidecar", "extra", "review", "moved", "deferred", "interrupted", "released",
+    "registrations", "registered", "repairs", "failed", "quarantined", "elapsed", "updated",
+))
+
+
+def library_status(value: dict) -> dict:
+    """Accept a count-only library summary without identifiers, paths or control fields."""
+    if (not isinstance(value, dict) or set(value) - LIBRARY_COUNTS - {"mode"}
+            or value.get("mode") not in ("automatic", "preview")
+            or not {"updated", "media_files", "movies", "tv_episodes"}.issubset(value)
+            or any(type(n) is not int or not 0 <= n <= 2**60 for k, n in value.items() if k != "mode")
+            or not 0 < value["updated"] < 2**34):
+        raise ValueError("Invalid library statistics")
+    return value
+
+
+def read_library_status(state_db: str | Path) -> dict | None:
+    """Read a bounded, optional cache that cannot influence holds or deletion decisions."""
+    try:
+        fd = os.open(Path(state_db).parent / "media-library-status.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            raw = stream.read(4097)
+        return library_status(json.loads(raw)) if len(raw) <= 4096 else None
+    except (OSError, ValueError, RecursionError, TypeError):
+        return None
+
+
 def read_maintenance(state_db: str | Path) -> dict:
     """Merge read-only USB telemetry without changing any maintenance hold."""
     result = _read_maintenance_marker(state_db)
@@ -2296,6 +2328,17 @@ def agent_request(request: str, directory: Path = AGENT_DIRECTORY, status_file: 
     words = shlex.split(request)
     if len(words) == 2 and words[0] == 'backup_interest' and re.fullmatch(r'[0-9a-f]{32}', words[1]):
         return {'ok': True, 'session': words[1], 'watching': usb_viewers_active(status_file.parent)}
+    if len(words) == 2 and words[0].startswith("library_status:"):
+        import base64
+        try:
+            if not re.fullmatch(r"[0-9a-f]{32}", words[1]) or len(words[0]) > 5500:
+                raise ValueError("Invalid library envelope")
+            raw = base64.b64decode(words[0].split(":", 1)[1], altchars=b"-_", validate=True)
+            public = library_status(json.loads(raw))
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise MaintenanceError("Invalid library telemetry") from exc
+        atomic_json(status_file.parent / "media-library-status.json", public, 0o644)
+        return {"ok": True, "session": words[1], "library": True}
     if len(words) == 2 and words[0].startswith('backup_observation:'):
         from media_backup_control import validate_public_status
         import base64
@@ -2481,7 +2524,7 @@ def main() -> int:
             print("Maintenance agent error: " + str(exc), file=sys.stderr)
             return 1
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("tick", "status", "retry", "cancel", "resolve-integrity", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
+    parser.add_argument("command", choices=("library-review", "library-tick", "library-status", "tick", "status", "retry", "cancel", "resolve-integrity", "watch-array", "backup-observe", "backup-status", "backup-preview", "backup-run", "backup-verify",
         "backup-health", "backup-health-no-wake", "backup-power-status", "backup-wake", "backup-standby", "backup-mount", "backup-unmount", "backup-power-test", "backup-daily-health", "backup-notify-test", "backup-retry", "backup-cancel",
         "backup-recover", "backup-acknowledge", "backup-migrate", "backup-cleanup-legacy", "backup-rollback", "backup-register", "music-read-broker"))
     parser.add_argument("--state-dir", type=Path, default=Path("/var/lib/torrent-guard-maintenance"))
@@ -2503,6 +2546,23 @@ def main() -> int:
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("This OMV coordinator must run as root")
+    if args.command.startswith("library-"):
+        from library_service import STATE as library_dir, tick as library_tick
+        if args.command == "library-tick":
+            return library_tick()
+        try:
+            report = root_config(library_dir / "control.json")
+            if (library_dir / "progress.json").exists():
+                report["last_progress"] = root_config(library_dir / "progress.json")
+            if (library_dir / "failure.json").exists():
+                report["last_error"] = root_config(library_dir / "failure.json")
+            if args.command == "library-review":
+                report["initial_preview"] = root_config(library_dir / "preview.json")
+            print(json.dumps(report, indent=2, ensure_ascii=True))
+            return 0
+        except (OSError, ValueError, RuntimeError):
+            print("Library report unavailable. Verify enrollment and wait for a complete scan.", file=sys.stderr)
+            return 1
     if args.command == "music-read-broker":
         try:
             music_read_broker(args.state_dir, args.music_reader_user)

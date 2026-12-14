@@ -232,6 +232,7 @@ class Uninstaller:
             marker.relative_to(self.paths.root)
             self.add_file(marker)
             self.add_file(marker.parent / 'media-backup-status.json')
+            self.add_file(marker.parent / 'media-library-status.json')
             self.add_file(config)
             self.account_plan()
             sudo_file = self.paths.path("/etc/sudoers.d/torrent-guard-maintenance")
@@ -242,6 +243,12 @@ class Uninstaller:
                         raise InstallError("Dedicated sudo file contains unrelated rules; left unchanged")
             self.add_file(sudo_file)
         else:
+            from library_service import CRON, SCHEDULE
+            library_cron = self.paths.path(CRON)
+            if self.details(library_cron) is not None:
+                if self.contents(library_cron) != SCHEDULE.encode():
+                    raise InstallError("Library cron differs; preserve for review")
+                self.add_file(library_cron)
             usb_cron = self.paths.path(USB_STATUS_CRON)
             if self.details(usb_cron) is not None:
                 if self.contents(usb_cron) != USB_STATUS_SCHEDULE.encode():
@@ -285,8 +292,8 @@ class Uninstaller:
             for path in {self.paths.key, Path(str(self.paths.key) + ".pub"), self.paths.hosts,
                          key, Path(str(key) + ".pub"), pins, config}:
                 self.add_file(path)
-        from scripts.maintenance_install import BACKUP_MODULES
-        for name in (*BACKUP_MODULES, "maintenance_cancel"):
+        from scripts.maintenance_install import BACKUP_MODULES, LIBRARY_MODULES
+        for name in (*BACKUP_MODULES, *LIBRARY_MODULES, "maintenance_cancel"):
             sidecar = self.paths.path('/usr/local/sbin/' + name + '.py')
             if self.details(sidecar) is not None:
                 expected = Path(__file__).resolve().parents[1] / (name + '.py')

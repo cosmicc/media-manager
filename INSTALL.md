@@ -74,6 +74,26 @@ this monitoring active. See [drive monitoring](docs/array-monitoring.md) and
 [array protection and SMART](docs/array-safety.md).
 **No further scheduling or installer pass is needed.**
 
+## Optional library management
+
+On OMV, choose **y** to enroll. The installer handles dependencies, central
+PostgreSQL database creation, schema and roles, profile selection and scheduling.
+Have your server hostname and trusted CA, one-time PostgreSQL provisioning login,
+OMV directories, and both Arr URLs and API keys ready. Enter secrets only at
+the hidden prompts. [Full setup and recovery guide](docs/library.md).
+
+The first scan is inventory only. Once complete, review and enable it on OMV.
+
+```bash
+sudo media-maintenance library-status
+sudo media-maintenance library-review | less
+sudo ./install.sh --enable-library
+```
+
+Type `ENABLE` only after review. Automatic changes start the following Sunday
+at 06:00 Eastern or after maintenance clears. This requires a completed OMV
+maintenance session. Guard's download dry run is independent of library approval.
+
 ## Future upgrades
 
 For v3.0's repository and Docker rename, follow the [rename upgrade notes](docs/rename-upgrade.md).

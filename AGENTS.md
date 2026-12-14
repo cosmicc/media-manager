@@ -29,7 +29,23 @@ without import evidence after 15 continuously observed minutes; this supersedes
 older prohibitions on discovering unknown leftovers and incomplete-root cleanup
 only within the four dedicated tv/movies folders when explicitly enabled.
 
-A bounded HTTP status server runs inside the Guard container behind an authenticated Nginx proxy; its backend is restricted by connecting IP/CIDR. HTTP reads use cached diagnostics and current bookkeeping; background capability probes may create/remove their own test file only in state and scoped cleanup aliases. The explicit archive-only bookkeeping endpoint is described below. There is no qBittorrent completion hook, Docker socket access or external database server. Standard Compose uses a read-only download mount. An explicit cleanup override can additionally mount only the completed-download directory writable. Library mounts must never be writable or targeted. The app polls qBittorrent and Arr APIs and records cleanup operations in a local SQLite journal.
+A bounded HTTP status server runs inside the Guard container behind an authenticated Nginx proxy; its backend is restricted by connecting IP/CIDR. HTTP reads use cached diagnostics and current bookkeeping; background capability probes may create/remove their own test file only in state and scoped cleanup aliases. The explicit archive-only bookkeeping endpoint is described below. There is no qBittorrent completion hook, Docker socket access or external database server in Guard. Standard Compose uses a read-only download mount. An explicit cleanup override can additionally mount only the completed-download directory writable. Guard must never have writable library mounts or target library files. The app polls qBittorrent and Arr APIs and records cleanup operations in a local SQLite journal.
+
+## OMV library management (v5.0)
+
+Read [library operations](docs/library.md) and the maintenance, backup and
+array guides before editing this workflow. Only the separately enrolled OMV
+worker may capture library files. Keep Guard and the USB mirror read-only
+toward production libraries. Preserve first-run inventory and explicit approval,
+weekly Eastern scheduling, maintenance priority, private receipts, playback
+checkpoints and seven-day minimum retention. Never infer a deletion from a
+database row or a missing Arr record. Only confirmed damage permits a targeted
+monitored search. Keep approval, root binding and database provisioning inside
+the master installers. Run all test_library suites including the isolated TLS
+cluster as an unprivileged user with initdb, pg_ctl, openssl and psycopg.
+Keep the six library sidecars together, use the approved dashboard palette,
+and verify the installed entry outside the checkout. Never run integration
+tests against a production catalog, API or media root.
 
 ## Integrated USB media backup (v3.0)
 
@@ -605,7 +621,7 @@ Treat docker compose config output as possibly containing secrets; sanitize befo
 
 ## Non-goals and immutable safety rules
 
-Do not delete main library files; do not add filesystem write access to libraries or the download parent; do not bypass the opt-in cleanup restrictions (completed evidence fallback or the four v1.9 orphan scopes); do not disable or silently bypass import verification; do not blocklist good imports; do not manage torrents belonging to unrelated qBittorrent categories; do not claim checksum, full decoding or malware safety from ffprobe; do not silently swallow operational errors.
+Outside the explicitly approved OMV library worker, do not delete main library files or add filesystem write access to libraries or the download parent; do not bypass the opt-in cleanup restrictions (completed evidence fallback or the four v1.9 orphan scopes); do not disable or silently bypass import verification; do not blocklist good imports; do not manage torrents belonging to unrelated qBittorrent categories; do not claim checksum, full decoding or malware safety from ffprobe; do not silently swallow operational errors.
 
 Conservative retention is preferable to irreversible data loss.
 

@@ -24,7 +24,7 @@ from snapraid_guarded import GuardedError
 from torrent_guard_array import WATCH_CRON, WATCH_DIRECTORY, WATCH_SCHEDULE
 from scripts.app_install import AppInstall, prompt_pushover
 from scripts.guarded_install import install_guarded_workflow
-from scripts.maintenance_install import CANCEL_HELPER, BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, GUARDED_HELPER, GUARDED_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
+from scripts.maintenance_install import CANCEL_HELPER, LIBRARY_MODULES, BACKUP_MODULES, ARRAY_HELPER, ARRAY_SOURCE, GUARDED_HELPER, GUARDED_SOURCE, FORCED, HELPER, LEGACY_HELPER, SUDO_RULE, SOURCE, USER, Installer, InstallError, public_key
 from scripts.maintenance_uninstall import Uninstaller
 
 
@@ -100,7 +100,9 @@ class UpgradeInstaller(Installer):
                               {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'},
                               {'capture_manifest', 'verify_manifest'}, {'ReadAdmission', 'maintenance_priority'})
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
-                       for name, required in zip(BACKUP_MODULES, backup_definitions)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
+                       for name, required in zip(BACKUP_MODULES + LIBRARY_MODULES, backup_definitions + (
+                           {'catalog','provision'}, {'capture','playback'}, {'Arr','Index'},
+                           {'plan','snapshot'}, {'targets','repair'}, {'Worker','tick'}), strict=True)) + ((ARRAY_HELPER, ARRAY_SOURCE, 0o644, {"pre_sync_check", "check_smart_health"}),
                   (GUARDED_HELPER, GUARDED_SOURCE, 0o644, {"Workflow", "load_settings"}),
                   (CANCEL_HELPER, SOURCE.with_name("maintenance_cancel.py"), 0o644, {"cancel_session", "validate_control"}),
                   (HELPER, SOURCE, 0o755, {"Coordinator", "read_maintenance"}))
@@ -596,7 +598,11 @@ def main() -> int:
     parser.add_argument("--no-update", action="store_true", help="use this checkout revision without fetching (offline/testing)")
     parser.add_argument('--repair-held-helpers', action='store_true',
                         help='replace installed helper code only during a failed hold; preserve journals and containers')
+    parser.add_argument("--enable-library", action="store_true",
+                        help="OMV only: approve a completed inventory for automatic library processing")
     args = parser.parse_args()
+    if args.enable_library and (args.role != "omv" or args.repair_held_helpers):
+        parser.error("--enable-library requires normal OMV setup")
     if os.geteuid() != 0:
         parser.error("Run with sudo/root")
     setup_context = (idle_setup(args.role, repair_held_helpers=True)
@@ -621,10 +627,14 @@ def main() -> int:
                     installer.docker(None, str(state), prepare_key=True)
                     installer.output("Media host installation/upgrade complete. Next run the installer on OMV.")
                 else:
-                    install_omv(installer)
+                    from scripts.library_install import install_library
+                    if not args.enable_library:
+                        install_omv(installer)
+                    install_library(installer, args.enable_library)
         if rerun:
             os.execv(sys.executable, [sys.executable, str(ROOT / "install.py"), args.role, "--no-update"]
-                     + (["--repair-held-helpers"] if args.repair_held_helpers else []))
+                     + (["--repair-held-helpers"] if args.repair_held_helpers else [])
+                     + (["--enable-library"] if args.enable_library else []))
     except (InstallError, BackupError, GuardedError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print("Setup stopped: " + str(exc), file=sys.stderr)
         return 1

@@ -1,0 +1,162 @@
+# Library management in v5.0
+
+Run the [two-host installer](../INSTALL.md) on the media host and then OMV.
+No SQL, Python package installation, Compose changes or cron editing is required
+from the operator. Library enrollment is optional and independent of the USB
+backup. It does not migrate the download journal or change Guard's dry run.
+
+## Enrollment on OMV
+
+Choose **y** at the library prompt. The installer installs missing Debian
+FFmpeg, CA and psycopg packages. Supply the following when prompted.
+
+- Enter the absolute OMV paths to the existing sibling directories
+  `video/movies` and `video/tv_shows`. Registered backup sources are suggested
+  when present. Their parent must be on the same enrolled storage for atomic
+  quarantine. The installer checks physical mounts, including mergerfs branches.
+  Use canonical paths without symlinks or nested mounts.
+- Choose an existing non-root playback account that can read the videos with its
+  UID and primary group. The default `nobody` works for world-readable videos.
+  No permissions change. A denied read leaves the result unknown.
+- Enter the base URL and hidden API key for Radarr, then Sonarr, as reachable
+  **from OMV**. Prefer HTTPS. Only use HTTP on an isolated trusted network.
+  Choose the corresponding root as seen by each application and the numbered
+  quality profile for new titles. Existing profiles and monitoring stay unchanged.
+- Enter the central PostgreSQL certificate hostname, port (default 5432),
+  and trusted CA bundle on OMV. The server must already accept TLS connections
+  from OMV for the provisioning and runtime accounts. The installer verifies
+  the certificate chain and hostname. It cannot open a remote firewall or
+  change the server's authentication rules.
+- Provide a one-time PostgreSQL login with CREATEDB, CREATEROLE, connection
+  access to `postgres` and ownership or equivalent rights on the target database.
+  Enter the password privately. Setup never stores it. It creates
+  `media_manager` if missing, initializes an empty dedicated database, creates
+  a generated restricted application login and a NOLOGIN reader role, and
+  verifies the schema with the application login. The provisioning account
+  retains object ownership. Disable its login after setup if desired.
+  Existing unrelated databases, conflicting roles and unknown revisions
+  are refused. Reruns reuse the saved application login and verify the schema.
+
+OMV stores sensitive settings under `/var/lib/media-manager-library/` with
+private permissions. Protect and back up that directory, including the receipt
+files, alongside the central database. Never publish the configuration.
+The installer schedules `media-maintenance library-tick` every five minutes
+to check due work, retries and outstanding repairs. The first eligible tick
+starts an **inventory-only scan**. This may span maintenance windows.
+It writes private reports and the PostgreSQL catalog. It makes no changes
+to library files, registrations or searches.
+
+## Review and activation
+
+On OMV, run these commands in order. Each sudo command can prompt for the
+OMV administrator password. Use the checkout for the installer command.
+
+```bash
+sudo media-maintenance library-status
+sudo media-maintenance library-review | less
+sudo ./install.sh --enable-library
+```
+
+Wait for a completed preview before activation. The review lists relative
+paths, proposed actions and keeper paths or lookup IDs. Type `ENABLE` at the
+installer prompt only after reviewing the report. Normal upgrades never
+approve cleanup. The first automatic slot is the next Sunday at 06:00 Eastern.
+The worker rebuilds decisions against current files and application data.
+The original preview remains available. The dashboard displays the last
+completed scan, its age, size and counts. File names stay off the dashboard.
+
+## Weekly operation
+
+- The OMV worker yields from 01:40 to 06:00 Eastern. It also waits for an
+  inactive, previously completed OMV session, startup grace, an inactive remote
+  agent, no integrity hold and the real journal, standalone USB, native guarded
+  and array locks. A first installation must finish maintenance once.
+  Held slots resume on an eligible tick. Playback checkpoints survive interruption.
+  All parity changes still belong to the maintenance coordinator.
+- The scanner reads both roots and both applications. It maps the Radarr file
+  and every Sonarr episode file, including one file covering multiple episodes.
+  Unmanaged folders need a unique exact lookup. Use `Title (Year)` for movies.
+  An ambiguous name, competing folder or unmanaged movie with several main
+  videos remains for review. Adding a title uses its existing folder and the
+  chosen profile, then requests a targeted rescan. New associations appear
+  in the next catalog snapshot after the app recognizes them.
+- Keep the playable Arr file for each title or episode. Protect distinct
+  cuts (use `{edition-Name}` or a recognized name such as Director's Cut,
+  Extended Cut or Theatrical), subtitles including paired IDX/SUB, and
+  unknown files. A second resolution of the same edition can be redundant.
+  One Radarr instance may track only one copy. An alternate cut is not
+  automatically replaced through the primary movie's profile.
+- Remove recognized samples, trailers, extras, posters, artwork, NFO, text
+  and common metadata files in recognized titles. If the apps regenerate
+  artwork or NFOs, review their metadata settings. Protect system directories,
+  hidden files and unrecognized types. Remove emptied ancestors of a capture and settled empty season or extras
+  folders in managed titles. Keep the managed title roots. Flag misplaced or ambiguous videos.
+  A complete redundant season is counted only when all episodes are covered.
+- Membership in the download queue, changed files, incomplete multi-episode
+  coverage or an unverified keeper prevents destructive matching. Allow files
+  an hour to settle. The worker requires live PostgreSQL, storage and application
+  validation and rechecks file identity before moving it.
+- Probe duration and sample up to five seconds of decoded video near the
+  beginning, middle and end. New and changed files are checked first, with
+  unchanged videos rotated across 12 weekly buckets to target 90 days.
+  Missed slots and unavailable storage can extend the interval. Sampling
+  cannot certify the entire video or audio. Repeatable invalid input or
+  a settled zero-byte managed file can initiate repair. Timeouts, unsupported
+  decoders, I/O failures and inconclusive samples preserve the original.
+- Only confirmed damage enters repair. Request a title rescan, confirm absence,
+  then target only monitored, affected IDs without a queued download.
+  Ordinary missing titles are cataloged only. Missing counts include unmonitored
+  and future entries known to the apps. Searches use the existing indexers and
+  profiles. Availability is not guaranteed. Recheck imports, verify replacement
+  playback, and limit unsuccessful searches to three spaced at least a week
+  apart. Failed commands and uncertain submissions need review. Do not replay
+  an uncertain request manually without checking the app's queue and history.
+- Each automatic pass budgets up to 50 captures and expirations combined,
+  reduced by the current SnapRAID removal and percentage headroom. Up to
+  50 new registrations are attempted per pass. Deferred files wait for a
+  later weekly scan. No SnapRAID limit is relaxed. Other writers can still
+  cause a later sync hold. Weekly Pushover counts use the existing OMV keys.
+
+## Quarantine and recovery
+
+The worker moves files into the private sibling
+`video/.media-manager-quarantine/<receipt>/payload`. There is no cross-device
+copy/delete fallback. Disk space is still used until expiry. On a later
+automatic scan, files at least seven days old become eligible for permanent
+removal after their private identity is verified. Damaged files also need
+a verified replacement. Duplicate keepers and repaired replacements are
+rechecked before expiry. Hard links can reduce actual recovered space.
+The USB mirror does not back up quarantine. It can propagate library removals.
+
+For recovery, suspend the library cron entry outside active work and verify
+the worker has stopped. Inspect the matching root-only
+`/var/lib/media-manager-library/receipts/<receipt>.json` and the captured
+object. Preserve both if a move or purge was interrupted. Restore only after
+checking the original path, its parent and any replacement. Never overwrite
+a live file or edit an identity to make an expiry pass. Keep protection
+enabled for the maintenance journal and array throughout recovery.
+The maintenance uninstaller removes the exact library schedule, helper code
+and cached dashboard report. It preserves the database, private settings,
+receipts and quarantined files. Check enrollment before reinstalling.
+
+## Using the catalog from another app
+
+Grant the existing `media_manager_reader` group role to a separate read-only
+application login through your PostgreSQL administrator. The role can connect
+and query the following views in the `library` schema. It cannot edit inventory
+or access private repair details.
+
+```sql
+SELECT title, year, edition, path, playback FROM library.library_movies;
+SELECT title, tvdb_id, monitored FROM library.library_tv_shows;
+SELECT series_title, season, episode, title, path FROM library.library_episodes;
+SELECT * FROM library.library_missing_media;
+SELECT * FROM library.library_statistics;
+SELECT * FROM library.library_recently_added LIMIT 50;
+```
+
+Paths are relative to the corresponding library root. Dates for playback checks
+are Unix seconds. Inventory replacement is transactional. The previous complete
+catalog remains visible if publication fails. Cleanup and repair events are
+recorded separately from weekly snapshots. A database row alone never
+authorizes a file operation.

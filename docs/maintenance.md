@@ -619,3 +619,7 @@ Maintenance request safely close failed/paused sessions without executing remain
 jobs. Fresh worker, lock, array and SMART checks precede original-state restoration
 and startup grace. Cancelled work is not success; history and future obligations
 are preserved. See [the cancellation workflow](maintenance-cancellation.md).
+
+## Library management (v5.0)
+
+The OMV installer optionally enrolls a separate five-minute due-work check. The library worker acquires the journal, backup, native guarded and array locks before reading media. It never authorizes maintenance or alters the coordinator journal. See [library operations](library.md).

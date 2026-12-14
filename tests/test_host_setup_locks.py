@@ -285,11 +285,14 @@ class SetupLockTests(InstallerFixture):
             patch.object(host_setup.os, 'execv', side_effect=reexecute) as execute,
             patch.object(host_setup, 'install_omv',
                          side_effect=lambda installer: self.assert_install_locked()) as install,
+            patch('scripts.library_install.install_library',
+                  side_effect=lambda installer, enable: self.assert_install_locked()) as library,
         ):
             self.assertEqual(host_setup.main(), 0)
         checkout.assert_called_once()
         execute.assert_called_once()
         install.assert_called_once()
+        library.assert_called_once_with(install.call_args.args[0], False)
         self.assert_released()
 
 
