@@ -801,6 +801,14 @@ fields; retain measured zero. Validate browser interactions and host migration t
 
 ### Bundled guarded SnapRAID workflow
 
+For v5.1 [post-sync changes](docs/maintenance.md#files-changed-after-sync),
+only a fresh bundled diff within limits after successful sync may cancel
+scrub before launch. Keep the audit open. Validate and persist `scrub_deferred`
+atomically with the cancelled scrub. Never infer this outcome from a script
+exit, log text, an interrupted job or an operator cancellation. Preserve
+scheduled USB work, SMART, integrity and restoration gates, the last successful
+scrub and normal scheduling. Test restarts and lost acknowledgements.
+
 Read [registered guarded workflow](docs/guarded-snapraid.md) before changing
 `snapraid_guarded.py`, `scripts/guarded_install.py` or the three executable
 `scripts/snapraid-guarded*` wrappers. These are installed by master OMV setup;

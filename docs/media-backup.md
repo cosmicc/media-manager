@@ -21,6 +21,10 @@ finishing Friday still runs its Thursday backup. Repeated cron calls, restarts
 and lost finish replies do not repeat completed work. Old active sessions keep
 their original plans; installing code does not append a backup to them.
 
+When [post-sync changes within limits](maintenance.md#files-changed-after-sync)
+cancel a scrub, an already planned backup or monthly verification still runs
+after the usual production checks. A failed scrub still blocks USB work.
+
 A missed weekly session is recorded when a later daily session observes the gap;
 it does not launch a late automatic backup. Logs and the status panel report
 missed slots. Use `backup-run` for a coordinated manual run. **Manual runs and

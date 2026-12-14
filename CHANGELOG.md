@@ -3,6 +3,26 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.1 - 12.14.2026
+
+### Added
+
+- Automatic scrub cancellation when the fresh check after a successful sync
+  finds only ordinary file changes within the configured safety limits.
+  The OMV journal records the counts and Pushover explains the cancellation.
+
+### Changed
+
+- Continue already scheduled USB backup or verification, then restore the apps
+  after normal health checks. Leave changes for the next scheduled sync.
+  Preserve the last successful scrub and weekly or catch-up schedule.
+
+### Fixed
+
+- Keep the coordinator audit open during the pre-scrub check so a failed
+  check records its original cause instead of leaving an unexplained running job.
+  Exceeded limits, ambiguous results and actual scrub failures still hold maintenance.
+
 ## 5.0 - 12.14.2026
 
 ### Added

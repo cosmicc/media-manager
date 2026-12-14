@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.0** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.1** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -42,7 +42,9 @@ grace interval has elapsed (15 minutes by default).
 - Optional [OMV/SnapRAID maintenance](docs/maintenance.md) stops Sonarr/Radarr and auto-detected Lidarr
   for daily 02:01 Eastern sync and weekly Monday scrub. Above 20% unscrubbed,
   automatic catch-up adds daily scrubs until the backlog reaches 5% or less.
-  Apps stay stopped through planned jobs and resume after success. Media Manager
+  If files change after sync within the [safety limits](docs/maintenance.md#files-changed-after-sync),
+  OMV cancels that scrub, finishes scheduled USB work and restores the apps after health checks.
+  The next scheduled sync handles those changes. Other failures still hold maintenance. Media Manager
   waits another 60 seconds before resuming download checks and file processing. No manual
   schedule switching is needed; existing scrub limits remain in effect.
   OMV can be a separate NFS server: restricted SSH coordinates the Docker host.

@@ -132,6 +132,10 @@ elif operation=='diff':
  if os.environ.get('FIXTURE_HIGH_REMOVED'): summary['removed']='1000'
  if os.environ.get('FIXTURE_MISSING_COUNT'): del summary['updated']
  summary['exit']='diff' if changed else 'equal'; code=2 if changed else 0
+ if any(row['operation']=='sync' for row in previous):
+  summary.update(json.loads(os.environ.get('FIXTURE_POST_SYNC_COUNTS','{}')))
+  if os.environ.get('FIXTURE_DUPLICATE_DIFF'): events.append('summary:removed:999')
+  if os.environ.get('FIXTURE_DIFF_MESSAGE'): events.append(os.environ['FIXTURE_DIFF_MESSAGE'])
 elif operation=='sync' and os.environ.get('FIXTURE_FAIL_SYNC'):
  summary['exit']='failed';code=1
 elif repair_case and operation in ('scrub','check','fix'):
@@ -610,6 +614,172 @@ class CoordinatorWorkflowTests(WorkflowFixture):
         self.assertEqual(self.controller.state['scrub_policy']['last_percent'], 5)
         self.assertIsNone(self.controller._guarded_workflow)
         self.assertEqual(self.controller._guarded_observations, {})
+
+    def changed_tick(self, **counts):
+        """Make only the second diff dirty, after a successful scheduled sync."""
+        with patch.dict(os.environ, FIXTURE_CHANGE_AFTER_SYNC='1',
+                        FIXTURE_POST_SYNC_COUNTS=json.dumps(counts)):
+            self.controller.tick(datetime(2026, 12, 14, 2, 1, tzinfo=maintenance.ZONE))
+
+    def test_three_additions_cancel_only_scrub_and_restore(self):
+        advisory = "msg:fatal: WARNING! For 5 disks, it's recommended to use two parity levels."
+        with patch.dict(os.environ, FIXTURE_DIFF_MESSAGE=advisory):
+            self.changed_tick(added='3', equal='318655')
+        state = self.controller.state
+        self.assertFalse(state['active'])
+        self.assertEqual(state['jobs'], {'sync': 'complete', 'scrub': 'cancelled'})
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status', 'diff'])
+        self.assertEqual(state['scrub_deferred']['counts']['added'], 3)
+        self.assertNotIn('scrub', state['job_elapsed_seconds'])
+        self.assertNotIn('scrub_result_pending', state)
+        self.assertNotIn('job_failure', state)
+        self.assertTrue(state['scrub_policy']['active'])
+        self.assertEqual(state['scrub_policy']['last_percent'], 40)
+        snapshot = maintenance.array_snapshot(state)
+        self.assertEqual(snapshot['jobs']['scrub']['status'], 'cancelled')
+        self.assertIsNone(snapshot['jobs']['scrub']['seconds'])
+        self.assertNotIn('scrub', snapshot['last_success'])
+        self.controller.ensure_smart_health.assert_called_once()
+        self.controller.remote.assert_called_with('finish')
+        alert = next(c.args[2] for c in self.controller.notify.call_args_list if c.args[0] == 'complete')
+        self.assertIn('Scrub cancelled', alert)
+        self.assertIn('added=3', alert)
+        self.assertNotIn('Scrub Time', alert)
+        self.controller.tick(datetime(2026, 12, 14, 4, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.operations().count('sync'), 1)
+        self.controller.tick(datetime(2026, 12, 15, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.controller.state['jobs']['scrub'], 'complete')
+        self.assertNotIn('scrub_deferred', self.controller.state)
+
+    def test_within_limits_runs_scheduled_backup_once_before_restoration(self):
+        now = datetime(2026, 12, 14, 2, 1, tzinfo=maintenance.ZONE)
+        self.controller.prepare(now)
+        state = self.controller.state
+        state['jobs']['media_backup'] = 'pending'
+        state['backup_weekly_slot'] = state['date']
+        self.controller.save()
+
+        def backup(controller):
+            self.assertEqual(controller.state['jobs']['scrub'], 'cancelled')
+            self.assertIsNone(controller._guarded_workflow)
+            controller.ensure_smart_health.assert_called_once()
+            controller.state['backup_process_terminated'] = True
+            return {'status': 'complete', 'elapsed_seconds': 10}
+
+        with (patch('media_backup_control.LOCK', self.root / 'backup.lock'),
+              patch('media_backup_control.ARRAY_LOCK_DIRECTORY', self.array),
+              patch('media_backup_control.assert_no_snapraid'),
+              patch('media_backup.check_sources'), patch('media_backup.check_branches'),
+              patch('media_backup_control.supervise', side_effect=backup) as supervise):
+            self.changed_tick(removed='100', updated='25', moved='2000', copied='12', restored='3', relocated='1')
+            self.controller.tick(now)
+        supervise.assert_called_once()
+        self.assertEqual(state['backup_history'][state['date']], 'complete')
+        actions = [c.args[0] for c in self.controller.remote.call_args_list]
+        self.assertLess(actions.index('media_backup'), actions.index('finish'))
+        self.assertFalse(state['active'])
+
+    def test_lost_finish_ack_retries_only_restoration_and_suppresses_overrun(self):
+        def lost(action):
+            if action == 'finish':
+                raise maintenance.MaintenanceError('lost finish acknowledgement')
+
+        self.controller.remote.side_effect = lost
+        with self.assertRaisesRegex(maintenance.MaintenanceError, 'lost finish'):
+            self.changed_tick()
+        calls = self.calls()
+        resumed = maintenance.RemoteCoordinator(self.controller.directory, self.controller.connection)
+        for method in ('remote', 'notify', 'publish_array', 'publish_backup', 'ensure_smart_health', 'notify_smart_report'):
+            setattr(resumed, method, Mock())
+        now = datetime(2026, 12, 15, 3, tzinfo=maintenance.ZONE)
+        resumed.tick(now)
+        resumed.tick(now)
+        self.assertFalse(resumed.state['active'])
+        self.assertEqual(resumed.state['cancel_resume_date'], '2026-12-16')
+        self.assertEqual(self.calls(), calls)
+        self.assertEqual([c.args[0] for c in resumed.remote.call_args_list if c.args[0] != 'cancel_request'], ['finish'])
+
+    def test_restart_before_scheduled_verification_retains_plan(self):
+        now = datetime(2026, 12, 14, 2, 1, tzinfo=maintenance.ZONE)
+        self.controller.prepare(now)
+        state = self.controller.state
+        state['jobs']['media_backup'] = 'pending'
+        state['operation'] = 'verify'
+        state['monthly_verification'] = {'slot': '2026-12', 'full_checksums': True, 'status': 'pending'}
+        self.controller.save()
+        with patch.object(self.controller, 'finish_backup_phase', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.changed_tick()
+        calls = self.calls()
+        resumed = maintenance.RemoteCoordinator(self.controller.directory, self.controller.connection)
+        for method in ('remote', 'notify', 'publish_array', 'publish_backup', 'ensure_smart_health', 'notify_smart_report'):
+            setattr(resumed, method, Mock())
+
+        def verify(controller, **options):
+            controller.state['backup_process_terminated'] = True
+            return {'status': 'complete', 'monthly_verification': {'status': 'complete'}}
+
+        with (patch('media_backup_control.LOCK', self.root / 'backup.lock'),
+              patch('media_backup_control.ARRAY_LOCK_DIRECTORY', self.array),
+              patch('media_backup_control.assert_no_snapraid'),
+              patch('media_backup.check_sources'), patch('media_backup.check_branches'),
+              patch('media_backup_control.supervise', side_effect=verify) as supervise):
+            resumed.tick(now)
+            resumed.tick(now)
+        supervise.assert_called_once_with(resumed, operation='verify', full=True)
+        self.assertEqual(resumed.state['verification_history']['2026-12'], 'complete')
+        self.assertFalse(resumed.state['active'])
+        self.assertEqual(self.calls(), calls)
+
+    def test_smart_hold_survives_deferred_scrub_and_invalid_evidence_is_refused(self):
+        self.controller.ensure_smart_health.side_effect = maintenance.ArrayHold('critical SMART')
+        with self.assertRaises(maintenance.ArrayHold):
+            self.changed_tick()
+        self.assertTrue(self.controller.state['active'])
+        self.assertNotIn('finish', [c.args[0] for c in self.controller.remote.call_args_list])
+        self.controller.state['scrub_deferred']['counts']['removed'] = 101
+        self.controller.save()
+        with self.assertRaisesRegex(ValueError, 'deferred scrub'):
+            maintenance.RemoteCoordinator(self.controller.directory, self.controller.connection)
+
+    def assert_scrub_held(self, **counts):
+        """A nonqualifying diff must retain the original diagnostic and hold."""
+        with self.assertRaises(maintenance.MaintenanceError):
+            self.changed_tick(**counts)
+        state = self.controller.state
+        self.assertTrue(state['active'])
+        self.assertEqual(state['jobs'], {'sync': 'complete', 'scrub': 'failed'})
+        self.assertNotIn('scrub_deferred', state)
+        self.assertNotIn('scrub', self.operations())
+        self.assertNotIn('finish', [c.args[0] for c in self.controller.remote.call_args_list])
+        self.assertIn('FAIL job scrub', Path(state['job_failure']['log']).read_text())
+
+    def test_post_sync_removal_cap_holds(self):
+        self.assert_scrub_held(removed='101')
+
+    def test_post_sync_registered_limit_holds(self):
+        self.config['limits']['updated'] = 2
+        self.assert_scrub_held(updated='3')
+
+    def test_post_sync_percentage_boundary_holds(self):
+        self.assert_scrub_held(equal='95', removed='2', updated='3')
+
+    def test_unsynced_parity_is_not_an_ordinary_change(self):
+        self.assert_scrub_held(exit='unsynced')
+
+    def test_duplicate_post_sync_count_holds(self):
+        with patch.dict(os.environ, FIXTURE_DUPLICATE_DIFF='1'):
+            self.assert_scrub_held()
+
+    def test_incomplete_post_sync_diff_holds(self):
+        self.assert_scrub_held(updated='')
+
+    def test_post_sync_diff_error_holds(self):
+        self.assert_scrub_held(error_io='1')
+
+    def test_post_sync_fatal_diagnostic_holds(self):
+        with patch.dict(os.environ, FIXTURE_DIFF_MESSAGE='msg:fatal: I/O error'):
+            self.assert_scrub_held()
 
     def test_restart_cannot_reuse_a_prior_invocations_status(self):
         self.controller._guarded_observations = {}

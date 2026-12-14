@@ -28,8 +28,9 @@ The SSH host address is operator configuration, never a production default.
   using the coverage rules below. Keep all enrolled apps stopped through every planned job.
 - Collect array SMART health before restoration; critical/incomplete results
   latch an operator-review hold. See [array protection and SMART](array-safety.md).
-- Restore original policies and start only previously running apps once all jobs
-  and required health checks succeed. Keep Media Manager suspended for **60 seconds
+- Restore original policies and start only previously running apps after the
+  planned work and required health checks. A [scrub cancelled for ordinary
+  changes](#files-changed-after-sync) can finish this way. Keep Media Manager suspended for **60 seconds
   after the apps are confirmed running**, then resume its download checker and
   file processing. 06:00 is an expected end time, never a forced restart deadline.
 
@@ -69,6 +70,31 @@ The independent [array drive watcher](array-monitoring.md) stays active every
 Its dedicated `/etc/cron.d/torrent-guard-array-watch` is separate from OMV's
 generated coordinator schedule. It alerts without controlling jobs or apps.
 
+## Files changed after sync
+
+Starting with v5.1, OMV can cancel a weekly or catch-up scrub **before it
+starts** if a successful sync is followed by a valid diff showing only ordinary
+file changes. This applies to additions, moves, copies, relocations, restores,
+updates and removals. The [registered limits](guarded-snapraid.md) still apply,
+including at most 100 removals and a combined removal/update percentage strictly
+below the configured threshold.
+
+The dashboard shows **Cancelled** for scrub. The OMV journal keeps the
+successful sync, the cancelled scrub and the validated counts under
+`scrub_deferred`. There is no scrub time or new successful scrub date.
+Pushover reports the reason and counts after restoration is confirmed.
+
+OMV runs only USB backup or verification already in the saved plan, with the
+usual health checks. It restores the original app states and restart policies
+and observes the normal startup grace. The changes wait for the next scheduled
+sync. There is no immediate retry or extra backup. Weekly and catch-up scrub
+scheduling continue normally, even after a coordinator restart.
+
+Failed sync, unsynchronized parity, invalid or ambiguous diff results, exceeded
+thresholds, actual scrub errors and other safety holds still require the usual
+checks and recovery. Standalone scrub commands still refuse a dirty diff.
+An upgrade does not release an existing hold.
+
 ## Automatic scrub catch-up
 
 Scrub scheduling is fully automatic, with Monday as the weekly baseline. After
@@ -105,8 +131,8 @@ Runtime never edits scripts or overrides the registered scrub percentage/age/saf
 settings. Master setup installs all three scripts, preserving recognized legacy
 policy in private registration; see [guarded workflow](guarded-snapraid.md). With
 an 8% plan and a 10-day age cutoff, recently synced data may not be eligible;
-catch-up has no guaranteed completion date. Sonarr/Radarr remain stopped until
-all planned jobs succeed, including overruns. The percentage can also rise
+catch-up has no guaranteed completion date. Sonarr/Radarr remain stopped through
+planned work and health checks, including overruns. The percentage can also rise
 when new data is synced.
 
 After a successful scrub, its verified post-job status records progress and can
@@ -210,8 +236,9 @@ setting affects only `/usr/bin/snapraid [-c CONFIG] status`, never job commands.
 
 Sync-only sessions send two alerts: sync starting after confirmed app shutdown,
 then sync complete after the Docker host confirms restoration. Sessions with a
-weekly or catch-up scrub send three: sync starting, sync complete/scrub starting
-while apps stay stopped, and sync/scrub complete after confirmed restoration. Completion/transition messages
+weekly or catch-up scrub send a start alert, a transition alert while the apps
+stay stopped for the pre-scrub check, and a final outcome after confirmed
+restoration. A cancelled scrub reports the post-sync counts. Completion/transition messages
 include a bounded SnapRAID status summary without the scrub-age chart, starting
 at “The oldest block was scrubbed…” when available. Partial/error reports retain
 available diagnostics. Notification bodies omit the redundant date/time header;

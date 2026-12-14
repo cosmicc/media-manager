@@ -804,9 +804,18 @@ class Workflow:
                 while line := stream.readline(65537):
                     require(len(line) <= 65536, 'Oversized SnapRAID log line')
                     fields = line.rstrip('\n').split(':', 2)
+                    if operation == 'diff':
+                        require(fields[0] not in ('error', 'fatal') and fields[:2] != ['msg', 'error'],
+                                'SnapRAID diff reported an error')
+                        # SnapRAID 12.3 logs its routine parity recommendation
+                        # as msg:fatal even on a clean, successful inventory.
+                        if fields[:2] == ['msg', 'fatal'] and not re.fullmatch(
+                                r"msg:fatal: WARNING! For \d+ disks, it's recommended to use "
+                                r"(?:two|three|four|five|six) parity levels\.", line.rstrip('\n')):
+                            self.diff_warning = True
                     if len(fields) == 3 and fields[0] == 'summary':
-                        if getattr(self, 'repair_log_directory', None):
-                            require(fields[1] not in summaries, 'Duplicate SnapRAID repair summary')
+                        if operation == 'diff' or getattr(self, 'repair_log_directory', None):
+                            require(fields[1] not in summaries, 'Duplicate SnapRAID summary')
                         summaries[fields[1]] = fields[2]
         print(f'{operation} exit code: {result.returncode}', flush=True)
         return result.returncode, text.strip(), summaries
@@ -835,7 +844,10 @@ class Workflow:
 
     def diff(self) -> dict:
         """Read and validate the single structured pre-write file inventory."""
+        self.diff_warning = False
         code, _text, summary = self.call('diff', 'diff')
+        require(all(value == '0' for key, value in summary.items() if key.startswith('error')),
+                'SnapRAID diff reported errors')
         state = summary.get('exit')
         require(code in (0, 2) and state in ('equal', 'diff', 'unsynced'), 'SnapRAID diff failed')
         require(not (state == 'equal' and code != 0 or state == 'diff' and code != 2),
@@ -1222,8 +1234,8 @@ class Workflow:
             self.sync_intent(False)
         self.post_sync_verified = True
 
-    def scrub(self) -> None:
-        """Require a fresh clean diff before scrub, then verify its final status."""
+    def scrub(self, *, allow_skip: bool = False) -> dict | None:
+        """Return a validated change report only when the coordinator permits deferral."""
         self.scrub_failure = None
         self.writer_lock()
         self.require_no_integrity_hold()
@@ -1231,8 +1243,20 @@ class Workflow:
         # A standalone scrub/restart always collects its own fresh observation.
         require(self.post_sync_verified or self.status_for_write() == 'ok', 'Cannot scrub unsynchronized parity')
         self.post_sync_verified = False
-        self.audit = None
-        require(self.diff()['state'] == 'equal', 'Cannot scrub: file changes present')
+        report = self.diff()
+        if allow_skip and report['state'] == 'diff':
+            # Nothing has launched. Recheck the same limits and production
+            # identities under both locks before handing off to USB or restore.
+            require(not self.diff_warning, 'Pre-scrub diff reported an unexpected warning')
+            require(self.status_summary.get('has_bad', '0:0:0') == '0:0:0'
+                    and self.status_summary.get('has_unsynced', '0') == '0',
+                    'Post-sync status does not confirm healthy parity')
+            self.thresholds()
+            self.preflight()
+            self.require_no_integrity_hold()
+            self.audit.write('SKIP scrub: post-sync changes within limits ' + str(report['counts']))
+            return report
+        require(report['state'] == 'equal', 'Cannot scrub: file changes or unsynchronized parity')
         self.preflight()
         code, _text, summary = self.call('scrub', '-p', str(self.config['scrub_percent']),
                                          '-o', str(self.config['scrub_older_than_days']), 'scrub')
