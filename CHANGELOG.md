@@ -3,6 +3,25 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.3 - 12.14.2026
+
+### Added
+
+- Allow Music Manager to read alongside movie and TV inventory and playback
+  checks during both previews and enabled scans on enrolled OMV hosts.
+
+### Changed
+
+- Drain Music Manager reads before library changes and recheck the exclusive
+  guards, storage and integrity. Repair-only runs retain exclusive access.
+  Upgrade the media host first, then OMV after the old library worker yields.
+
+### Fixed
+
+- Prevent a read-only library scan from holding the exclusive SnapRAID lock
+  and pausing Music Manager for the entire scan. Actual maintenance, backups,
+  recovery holds and post-maintenance grace still block reads.
+
 ## 5.2 - 12.14.2026
 
 ### Added

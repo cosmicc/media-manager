@@ -649,4 +649,8 @@ are preserved. See [the cancellation workflow](maintenance-cancellation.md).
 
 ## Library management (v5.0)
 
-The OMV installer optionally enrolls a separate five-minute due-work check. The library worker acquires the journal, backup, native guarded and array locks before reading media. It never authorizes maintenance or alters the coordinator journal. See [library operations](library.md).
+The OMV installer optionally enrolls a separate five-minute due-work check. The library worker acquires the journal, backup, native guarded and array locks before reading media. It never authorizes maintenance or alters the coordinator journal.
+During [read-only inventory](library.md#concurrent-music-manager-reads)
+on enrolled systems, the journal, native and array locks are shared with
+the Music Manager reader. The standalone USB lock remains exclusive.
+Changes require the normal reader drain and exclusive native and array locks.

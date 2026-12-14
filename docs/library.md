@@ -142,6 +142,28 @@ completed scan, its age, size and counts. File names stay off the dashboard.
   later weekly scan. No SnapRAID limit is relaxed. Other writers can still
   cause a later sync hold. Weekly Pushover counts use the existing OMV keys.
 
+## Concurrent Music Manager reads
+
+Starting in v5.3, the initial preview and the inventory and playback phase
+of an enabled scan can run alongside Music Manager reads on OMV. This
+requires the existing [read broker](maintenance.md#read-only-music-manager-broker).
+Both scanners can use disk bandwidth at once. Each keeps its own checkpoints.
+Hosts without broker enrollment retain the original exclusive workflow.
+
+The library worker holds shared journal, guarded SnapRAID and array locks
+through inventory, including playback subprocesses. The standalone USB
+and library worker locks stay exclusive. A preview or review-only scan
+does not start a new maintenance grace period. Actual maintenance,
+recovery holds, backup exclusion and the daily drain window still apply.
+
+Before changes, the worker blocks new broker requests and waits up to
+60 seconds for admitted reads to drain. It takes both guards exclusively
+and repeats preflight and integrity checks. If the handoff fails, no changes
+are made. Check `library-status` for a wait or error. Cleanup, registration,
+repair and associated playback rechecks retain exclusive access. The broker
+requires its usual grace after release. No manual Music Manager resume
+is needed for this automatic pause.
+
 ## Quarantine and recovery
 
 The worker moves files into the private sibling
