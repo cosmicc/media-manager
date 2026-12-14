@@ -3,6 +3,26 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.2 - 12.14.2026
+
+### Added
+
+- OMV `library-status` now reports whether the library worker is waiting,
+  running, idle or in error, with the reason and last recorded progress.
+
+### Changed
+
+- Start the five-minute library check 30 seconds after the minute and allow
+  up to 15 seconds for a short coordinator poll to release the journal lock.
+  The OMV installer upgrades the original schedule automatically.
+
+### Fixed
+
+- Prevent simultaneous coordinator and library checks from repeatedly
+  delaying the first inventory. Preserve active scan progress on overlapping
+  checks. Recheck maintenance before admission and leave all safety holds
+  and preview approval requirements in place.
+
 ## 5.1 - 12.14.2026
 
 ### Added

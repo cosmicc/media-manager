@@ -2620,20 +2620,16 @@ def main() -> int:
     if os.geteuid() != 0:
         parser.error("This OMV coordinator must run as root")
     if args.command.startswith("library-"):
-        from library_service import STATE as library_dir, tick as library_tick
+        from library_service import STATE as library_dir, status_report, tick as library_tick
         if args.command == "library-tick":
             return library_tick()
         try:
-            report = root_config(library_dir / "control.json")
-            if (library_dir / "progress.json").exists():
-                report["last_progress"] = root_config(library_dir / "progress.json")
-            if (library_dir / "failure.json").exists():
-                report["last_error"] = root_config(library_dir / "failure.json")
+            report = status_report()
             if args.command == "library-review":
                 report["initial_preview"] = root_config(library_dir / "preview.json")
             print(json.dumps(report, indent=2, ensure_ascii=True))
             return 0
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
             print("Library report unavailable. Verify enrollment and wait for a complete scan.", file=sys.stderr)
             return 1
     if args.command == "music-read-broker":

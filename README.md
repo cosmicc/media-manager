@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.1** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.2** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -14,7 +14,9 @@ grace interval has elapsed (15 minutes by default).
   in your central PostgreSQL database. Review the inventory first. Once enabled,
   Sunday scans keep managed copies, editions and subtitles, quarantine duplicates
   and extras, and request monitored replacements for confirmed damage.
-  The dashboard shows the last scan and outstanding repairs.
+  The dashboard shows the last scan and outstanding repairs. On OMV, run
+  `sudo media-maintenance library-status` to see current progress or why
+  the scanner is waiting.
 - Bad releases are stopped and blocklisted through their owning Arr instance
   before qBittorrent is asked to delete their tracked data.
 - Seeding follows completed-torrent cleanup: confirmed Arr import and ordinary

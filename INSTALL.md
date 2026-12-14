@@ -85,7 +85,10 @@ Have your server hostname and trusted CA, one-time PostgreSQL provisioning login
 OMV directories, and both Arr URLs and API keys ready. Enter secrets only at
 the hidden prompts. [Full setup and recovery guide](docs/library.md).
 
-The first scan is inventory only. Once complete, review and enable it on OMV.
+The first scan is inventory only. Starting in v5.2, the OMV installer moves
+the standard library check 30 seconds past each five-minute mark. It preserves
+your settings and approval state. A custom cron entry requires review.
+Check status on OMV, then review and enable changes after the preview finishes.
 
 ```bash
 sudo media-maintenance library-status

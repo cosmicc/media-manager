@@ -41,7 +41,11 @@ OMV stores sensitive settings under `/var/lib/media-manager-library/` with
 private permissions. Protect and back up that directory, including the receipt
 files, alongside the central database. Never publish the configuration.
 The installer schedules `media-maintenance library-tick` every five minutes
-to check due work, retries and outstanding repairs. The first eligible tick
+to check due work, retries and outstanding repairs. Starting in v5.2 the
+cron entry sleeps for 30 seconds before starting the helper, so it normally
+runs at 06:00:30, 06:05:30 and so on. The installer updates only the exact
+original 5.0 or 5.1 entry in `/etc/cron.d/media-manager-library`. It stops
+for review if the schedule was customized. The first eligible tick
 starts an **inventory-only scan**. This may span maintenance windows.
 It writes private reports and the PostgreSQL catalog. It makes no changes
 to library files, registrations or searches.
@@ -56,6 +60,22 @@ sudo media-maintenance library-status
 sudo media-maintenance library-review | less
 sudo ./install.sh --enable-library
 ```
+
+The status command reads local state without connecting to PostgreSQL or
+opening media. `enabled` controls automatic changes. `reviewed` records that
+the initial inventory finished. Both can be false while the preview runs.
+
+| Status | Meaning |
+| --- | --- |
+| `waiting` | Work is due. Check `reason` for the maintenance window, lock contention, health or session checks, or the next scheduled attempt. |
+| `running` | A library worker holds the private worker lock. The reason shows its latest stage. |
+| `idle` | The preview is ready for review or no work is due. |
+| `error` | A check failed. Inspect `last_error` and the last recorded stage. |
+
+The optional `last_progress` shows the last observation and its Unix timestamp.
+An older observation alone cannot establish that a worker is running.
+After a wait, the reason reflects the latest attempt until a new check starts.
+Check again after the next five-minute tick. Keep the coordinator enabled.
 
 Wait for a completed preview before activation. The review lists relative
 paths, proposed actions and keeper paths or lookup IDs. Type `ENABLE` at the
@@ -73,6 +93,11 @@ completed scan, its age, size and counts. File names stay off the dashboard.
   and array locks. A first installation must finish maintenance once.
   Held slots resume on an eligible tick. Playback checkpoints survive interruption.
   All parity changes still belong to the maintenance coordinator.
+- If the coordinator owns the journal lock, the scanner retries for up to
+  15 seconds. It rechecks the maintenance window while waiting and reads the
+  journal after acquiring the lock. A busy lock at timeout or an active
+  maintenance session leaves the work for a later tick. Overlapping library
+  checks leave the active worker's progress alone.
 - The scanner reads both roots and both applications. It maps the Radarr file
   and every Sonarr episode file, including one file covering multiple episodes.
   Unmanaged folders need a unique exact lookup. Use `Title (Year)` for movies.

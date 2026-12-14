@@ -66,6 +66,24 @@ class UninstallTests(installer_tests.InstallerFixture):
         for name, contents in self.normal.items():
             self.assertEqual(self.snapshot(self.paths.key.parent)[name], contents)
 
+    def test_library_schedule_removal_accepts_only_current_and_prior_versions(self):
+        from library_service import CRON, LEGACY_SCHEDULE, SCHEDULE
+
+        self.install_omv()
+        self.inactive_journal("omv")
+        cron = self.paths.path(CRON)
+        cron.parent.mkdir(parents=True, exist_ok=True)
+        custom = SCHEDULE.replace("sleep 30", "sleep 42")
+        cron.write_text(custom)
+        with self.assertRaisesRegex(InstallError, "Library cron differs"):
+            self.uninstaller.plan("omv")
+        self.assertEqual(cron.read_text(), custom)
+        for schedule in (LEGACY_SCHEDULE, SCHEDULE):
+            cron.write_text(schedule)
+            self.uninstaller.plan("omv")
+            self.assertIn(cron, self.uninstaller.files)
+            self.uninstaller.files.clear()
+
     def test_monitor_schedule_and_private_state_removed_but_smart_history_preserved(self):
         self.install_omv()
         self.inactive_journal('omv')

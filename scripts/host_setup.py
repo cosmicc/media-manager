@@ -66,8 +66,8 @@ def update_checkout(root: Path, execute=run) -> bool:
 class UpgradeInstaller(Installer):
     """Upgrade app-owned code while retaining the low-level installers' strict mode."""
 
-    def schedule(self, filename: str, content: str) -> None:
-        """Rebrand only an exact owned cron header, retaining its command/schedule."""
+    def schedule(self, filename: str, content: str, *, previous: str | None = None) -> None:
+        """Migrate only exact owned cron entries, preserving custom schedules."""
         path = self.paths.path(filename)
         desired = content.encode()
         if not self.existing(path) or path.read_bytes() == desired:
@@ -75,9 +75,12 @@ class UpgradeInstaller(Installer):
             return
         details = self.info(path)
         legacy = path.read_bytes()
-        recognized = {value.replace(HELPER, helper).encode()
-                      for value in (content, content.replace('media-manager', 'Torrent Guard'))
-                      for helper in (HELPER, LEGACY_HELPER)}
+        if previous is not None:
+            recognized = {previous.encode()}
+        else:
+            recognized = {value.replace(HELPER, helper).encode()
+                          for value in (content, content.replace('media-manager', 'Torrent Guard'))
+                          for helper in (HELPER, LEGACY_HELPER)}
         if legacy not in recognized:
             raise InstallError('Existing cron file differs; preserve it for review')
         descriptor, temporary = tempfile.mkstemp(prefix='.mm-cron-', dir=path.parent)

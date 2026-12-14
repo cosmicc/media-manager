@@ -47,6 +47,14 @@ Keep the six library sidecars together, use the approved dashboard palette,
 and verify the installed entry outside the checkout. Never run integration
 tests against a production catalog, API or media root.
 
+For v5.2 library scheduling, preserve the 30-second cron offset, bounded
+15-second journal wait, Eastern drain checks and post-lock admission gates.
+The separate library directory flock serializes status updates across ticks.
+It never authorizes media access. Keep `library-status` local and distinguish
+live work from saved progress. Migrate only the exact prior library cron
+entry and keep both versions recognizable on uninstall. Run the real-flock
+and installed entry tests in `tests/test_library_setup.py`.
+
 ## Integrated USB media backup (v3.0)
 
 Read [media backup workflow](docs/media-backup.md) before changing its engine,
