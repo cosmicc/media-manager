@@ -55,6 +55,14 @@ live work from saved progress. Migrate only the exact prior library cron
 entry and keep both versions recognizable on uninstall. Run the real-flock
 and installed entry tests in `tests/test_library_setup.py`.
 
+For v5.3 shared library scans, keep the journal, native and array guards
+shared only for inventory on hosts with the reader protocol. Keep the
+standalone backup and library worker locks exclusive. Never pass a shared
+scan to SnapRAID or start changes before the priority drain and both
+exclusive guards. Test child inheritance, handoff failure, review-only
+passes, repairs and resume grace with the library and broker suites.
+See [library coordination](docs/library.md#concurrent-music-manager-reads).
+
 ## Integrated USB media backup (v3.0)
 
 Read [media backup workflow](docs/media-backup.md) before changing its engine,

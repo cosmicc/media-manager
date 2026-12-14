@@ -1,9 +1,11 @@
 """Installed OMV entry point, explicit preview approval and maintenance contention."""
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
+from dataclasses import replace
 from datetime import datetime
 import fcntl
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +15,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import library_service as service
+from media_read_admission import AdmissionError, RESUME, ReadAdmission, prepare_reader_locks
+import snapraid_guarded
 import scripts.library_install as setup
 from scripts.host_setup import UpgradeInstaller
 from scripts.maintenance_install import HELPER, LIBRARY_MODULES, InstallError
@@ -197,6 +201,106 @@ class AdmissionTests(unittest.TestCase):
         ):
             m.start()
             self.addCleanup(m.stop)
+
+    def enroll_reader(self):
+        """Exercise real guard acquisition with only host identity and topology mocked."""
+        array = self.path / "array"
+        array.mkdir(mode=0o700)
+        native = self.path / "guarded.lock"
+        for path in (native, array / "media-array.lock"):
+            path.touch(mode=0o600)
+        prepare_reader_locks(array)
+        host = Mock(wraps=os)
+        host.geteuid.return_value = 0
+        for item in (
+            patch.multiple(service, ARRAY_DIRECTORY=array, LOCK=native),
+            patch.multiple(snapraid_guarded, LOCK=native, os=host),
+            patch.object(snapraid_guarded, "load_settings", return_value={}),
+            patch.object(snapraid_guarded, "CoordinatorLog"),
+            patch.object(service.LibraryScan, "preflight"),
+            patch.object(service.LibraryScan, "require_no_integrity_hold"),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+        reader = ReadAdmission(array, native, self.lock, lambda: None, resume_grace_seconds=0)
+        with reader.hold():
+            pass
+        return reader
+
+    def test_shared_inventory_with_real_reader_and_surviving_playback_child(self):
+        """Reading neither starts a grace interval nor lets a writer overlap playback."""
+        reader = self.enroll_reader()
+        resume = reader.array_directory / RESUME
+        original = resume.read_bytes()
+        with reader.hold(), service.admitted({}, scan=True) as (workflow, guards):
+            self.assertEqual(len(guards), 4)
+            with self.assertRaises(ValueError):
+                workflow.status()
+            with reader.hold():
+                pass
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import sys; sys.stdin.buffer.read(1)"],
+                stdin=subprocess.PIPE, pass_fds=(guards[0], *guards[2:]),
+            )
+        try:
+            with reader.hold():
+                pass
+            for path in (self.lock, reader.guarded_lock, reader.array_directory / "media-array.lock"):
+                with path.open("rb") as other, self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            child.communicate(b"x", timeout=5)
+        self.assertEqual(child.returncode, 0)
+        self.assertEqual(resume.read_bytes(), original)
+
+    def test_exclusive_change_drains_music_and_blocks_new_reads_until_release(self):
+        """The broker must stop admitting as soon as the handoff takes intent."""
+        reader = self.enroll_reader()
+        with service.admitted({}, scan=True) as (workflow, guards), ExitStack() as lease:
+            lease.enter_context(reader.hold())
+            def drain(_):
+                with self.assertRaises(BlockingIOError), reader.hold():
+                    self.fail("new read while draining")
+                lease.close()
+
+            with patch("media_read_admission.time.sleep", side_effect=drain) as wait:
+                workflow.writer_lock()
+            wait.assert_called_once()
+            self.assertTrue(workflow.exclusive)
+            self.assertEqual(workflow.preflight.call_count, 2)
+            self.assertEqual(workflow.require_no_integrity_hold.call_count, 2)
+            with self.assertRaises(BlockingIOError), reader.hold():
+                self.fail("new read during changes")
+            for path in (reader.guarded_lock, reader.array_directory / "media-array.lock"):
+                with path.open("rb") as other, self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with self.assertRaisesRegex(AdmissionError, "resume grace"), replace(reader, resume_grace_seconds=60).hold():
+            self.fail("new read before grace")
+        with reader.hold():
+            pass
+
+    def test_contended_conversion_never_runs_snapraid_and_releases_partial_locks(self):
+        reader = self.enroll_reader()
+        with reader.guarded_lock.open("rb") as other:
+            fcntl.flock(other, fcntl.LOCK_SH)
+            with self.assertRaises(service.Pause), service.admitted({}, scan=True) as (workflow, guards):
+                workflow.writer_lock()
+            self.assertFalse(workflow.exclusive)
+            with reader.hold():
+                pass
+
+    def test_exclusive_guard_or_pending_intent_blocks_shared_scans(self):
+        reader = self.enroll_reader()
+        for path in (reader.guarded_lock, reader.array_directory / "media-array.lock",
+                     reader.array_directory / service.INTENT):
+            with path.open("rb") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                with self.assertRaises(service.Pause), service.admitted({}, scan=True):
+                    self.fail("shared scan admitted against maintenance")
+        service.remote.assert_not_called()
+        with service.admitted({}):
+            with self.assertRaises(BlockingIOError), reader.hold():
+                self.fail("repair-only tick admitted music reads")
 
     def test_failed_overrunning_or_unverified_sessions_block_before_access(self):
         for state in (

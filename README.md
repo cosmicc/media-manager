@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.2** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.3** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -16,7 +16,8 @@ grace interval has elapsed (15 minutes by default).
   and extras, and request monitored replacements for confirmed damage.
   The dashboard shows the last scan and outstanding repairs. On OMV, run
   `sudo media-maintenance library-status` to see current progress or why
-  the scanner is waiting.
+  the scanner is waiting. Music Manager can read during inventory and
+  playback checks. Library changes and repairs still require exclusive access.
 - Bad releases are stopped and blocklisted through their owning Arr instance
   before qBittorrent is asked to delete their tracked data.
 - Seeding follows completed-torrent cleanup: confirmed Arr import and ordinary

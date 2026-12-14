@@ -149,6 +149,33 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(self.db.publish.call_args.args[0]["file_episodes"]), 4)
         self.assertEqual(maintenance.library_status(report), report)
 
+    def test_read_only_passes_never_request_writer_access(self):
+        """An enabled pass containing only review items remains read-only too."""
+        self.put("Unknown/unidentified.mkv")
+        for preview in (True, False):
+            self.worker.scan(preview)
+        self.worker.workflow.writer_lock.assert_not_called()
+        self.worker.workflow.status.assert_not_called()
+        self.worker.workflow.diff.assert_not_called()
+
+    def test_handoff_failure_after_playback_prevents_cleanup_and_publication(self):
+        """Both inventories finish before the change phase can take exclusive access."""
+        self.put(MOV + "/poster.jpg")
+
+        def blocked():
+            self.assertEqual(service.playback.call_count, 3)
+            self.worker.workflow.diff.assert_not_called()
+            raise service.Pause("Busy")
+
+        self.worker.workflow.writer_lock.side_effect = blocked
+        with self.assertRaises(service.Pause):
+            self.worker.scan(False)
+        self.db.checkpoint.assert_called()
+        self.db.publish.assert_not_called()
+        self.db.record.assert_not_called()
+        self.assertTrue((self.roots[MOVIE] / MOV / "poster.jpg").exists())
+        self.assertFalse(any(api.sent for api in self.apps.values()))
+
     def test_cleanup_preserves_edition_subtitles_and_ambiguous_files(self):
         for name in ["poster.jpg", "sample.mkv", "Example Film (2024) - 720p.mp4"]:
             self.put(MOV + "/" + name)

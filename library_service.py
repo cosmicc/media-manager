@@ -30,7 +30,8 @@ from maintenance import (
 from media_backup import check_sources, check_branches
 from media_backup_common import BackupError
 from media_backup_control import backup_lock
-from snapraid_guarded import GuardedError, Workflow, private_file, managed_installation
+from media_read_admission import AdmissionError, INTENT, READERS, _lock, maintenance_priority
+from snapraid_guarded import ARRAY_DIRECTORY, LOCK, GuardedError, Workflow, private_file, managed_installation
 from library_arr import Arr, Index
 from library_database import catalog
 from library_files import (
@@ -91,7 +92,7 @@ def check_window():
         raise Pause(WINDOW_REASON)
 
 
-def acquire_journal(journal):
+def acquire_journal(journal, *, shared=False):
     """Give a short coordinator poll time to finish without queuing behind maintenance."""
     deadline = time.monotonic() + JOURNAL_WAIT_SECONDS
     waiting = False
@@ -100,7 +101,7 @@ def acquire_journal(journal):
         if waiting and time.monotonic() >= deadline:
             raise Pause(f"Maintenance journal still busy after {JOURNAL_WAIT_SECONDS} seconds")
         try:
-            fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(journal, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             break
         except BlockingIOError:
             if not waiting:
@@ -128,13 +129,61 @@ def remote(config, verb):
     return reply
 
 
+class LibraryScan(Workflow):
+    """Share the existing guards with enrolled readers until the first change phase."""
+
+    def __init__(self):
+        super().__init__(diff_timeout=600)
+        self.exclusive = False
+
+    def lock(self, path: Path) -> None:
+        """Take both guards before inherited preflight and subprocess registration."""
+        require(path == LOCK and not self.fds)
+        # Serialize only acquisition with broker handoffs. A whole inventory is
+        # not a bounded Music Manager read and must not join its drain counter.
+        with _lock(ARRAY_DIRECTORY / INTENT, fcntl.LOCK_EX):
+            with _lock(ARRAY_DIRECTORY / READERS, fcntl.LOCK_SH):
+                self.fds.append(self.stack.enter_context(
+                    _lock(LOCK, fcntl.LOCK_SH, allow_sticky=True)
+                ))
+                self.fds.append(self.stack.enter_context(
+                    _lock(ARRAY_DIRECTORY / "media-array.lock", fcntl.LOCK_SH)
+                ))
+        self.audit.write("PASS shared library inventory guards")
+
+    def writer_lock(self) -> None:
+        """Drain bounded reads and take both exclusive guards before any action."""
+        require(len(self.fds) == 2 and not self.exclusive)
+        require(os.path.lexists(ARRAY_DIRECTORY / INTENT))
+        check_window()
+        try:
+            with maintenance_priority(ARRAY_DIRECTORY):
+                # Linux flock conversion can drop the prior lock. Keep intent,
+                # the journal, USB and the other guard throughout each conversion.
+                for fd in reversed(self.fds):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (AdmissionError, BlockingIOError) as error:
+            raise Pause("Waiting for exclusive library access") from error
+        check_window()
+        self.preflight()
+        self.require_no_integrity_hold()
+        self.audit.write("PASS exclusive library change guards")
+        self.exclusive = True
+
+    def call(self, operation: str, *arguments: str) -> tuple[int, str, dict]:
+        """Forbid even SnapRAID status and diff during shared inventory."""
+        require(self.exclusive)
+        return super().call(operation, *arguments)
+
+
 @contextmanager
-def admitted(config):
-    """Hold the real journal, standalone USB, native and array locks for the entire slice."""
+def admitted(config, *, scan=False):
+    """Keep maintenance excluded while allowing broker reads during inventory."""
     check_window()
     require(managed_installation())
+    shared = scan and os.path.lexists(ARRAY_DIRECTORY / INTENT)
     with (JOURNAL / "lock").open("r+") as journal:
-        acquire_journal(journal)
+        acquire_journal(journal, shared=shared)
         if not os.path.lexists(JOURNAL / "state.json"):
             raise Pause("Waiting for the first completed OMV maintenance session")
         private_file(JOURNAL / "state.json", private=True)
@@ -149,8 +198,13 @@ def admitted(config):
         with ExitStack() as locks:
             try:
                 usb = locks.enter_context(backup_lock())
-                workflow = locks.enter_context(Workflow(diff_timeout=600))
-                workflow.writer_lock()
+                if shared:
+                    workflow = locks.enter_context(LibraryScan())
+                else:
+                    workflow = locks.enter_context(Workflow(diff_timeout=600))
+                    workflow.writer_lock()
+            except BlockingIOError as error:
+                raise Pause("Waiting for shared library access") from error
             except (BackupError, GuardedError) as error:
                 if isinstance(error.__cause__, BlockingIOError):
                     raise Pause("USB backup or guarded array lock is busy") from error
@@ -433,6 +487,14 @@ class Worker:
                 return False
         return True
 
+    def changes_due(self, proposals) -> bool:
+        """Leave a review-only inventory shared when no receipt needs work."""
+        return any(reason != "review" for _, _, reason, _ in proposals) or any(
+            row.get("repair") not in (None, "verified", "failed", "uncertain")
+            or (row.get("repair", "verified") == "verified" and time.time() >= row["time"] + WEEK)
+            for row in self.receipts
+        )
+
     def apply(self, groups):
         """Handle existing captures first, then authorized cleanup and exact registrations."""
         for row in self.receipts:
@@ -520,11 +582,13 @@ class Worker:
             groups.append((index, items, checks, actions))
         check_window()
         require(self.roots == verify_sources(self.config))
-        if not preview:
-            progress("Validating proposed changes")
-            self.apply(groups)
-        else:
+        if preview:
             atomic_json(STATE / "preview.json", {"proposals": proposals}, 0o600)
+        elif self.changes_due(proposals):
+            progress("Validating proposed changes")
+            self.workflow.writer_lock()
+            self.before_change()
+            self.apply(groups)
         # Current inventory reflects moves. Keep the original action counts separately.
         planned = Counter(reason for _, _, reason, _ in proposals)
         tables = snapshot(groups, self.summary)
@@ -608,7 +672,7 @@ def run_tick():
     check_window()
     progress("Checking library prerequisites")
     settings = root_config(REMOTE_CONFIG)
-    with admitted(settings) as (workflow, guards):
+    with admitted(settings, scan=scan) as (workflow, guards):
         # A competing cron tick or installer may have finished while we waited.
         require(
             json.loads(private_file(CONTROL, private=True)) == control

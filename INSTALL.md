@@ -100,6 +100,13 @@ Type `ENABLE` only after review. Automatic changes start the following Sunday
 at 06:00 Eastern or after maintenance clears. This requires a completed OMV
 maintenance session. Guard's download dry run is independent of library approval.
 
+Starting with v5.3, the OMV library worker shares inventory and playback
+checks with the enrolled Music Manager reader. Upgrade both hosts as below.
+Let the old library worker finish or yield before OMV setup. Check
+`sudo media-maintenance library-status` first. No database migration,
+new approval or Music Manager update is required. Follow the
+[broker restart steps](docs/maintenance.md#upgrade-omv-with-an-enrolled-broker).
+
 ## Future upgrades
 
 For v3.0's repository and Docker rename, follow the [rename upgrade notes](docs/rename-upgrade.md).
