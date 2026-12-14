@@ -243,10 +243,10 @@ class Uninstaller:
                         raise InstallError("Dedicated sudo file contains unrelated rules; left unchanged")
             self.add_file(sudo_file)
         else:
-            from library_service import CRON, SCHEDULE
+            from library_service import CRON, LEGACY_SCHEDULE, SCHEDULE
             library_cron = self.paths.path(CRON)
             if self.details(library_cron) is not None:
-                if self.contents(library_cron) != SCHEDULE.encode():
+                if self.contents(library_cron) not in (SCHEDULE.encode(), LEGACY_SCHEDULE.encode()):
                     raise InstallError("Library cron differs; preserve for review")
                 self.add_file(library_cron)
             usb_cron = self.paths.path(USB_STATUS_CRON)

@@ -15,11 +15,32 @@ from unittest.mock import Mock, patch
 import library_service as service
 import scripts.library_install as setup
 from scripts.host_setup import UpgradeInstaller
-from scripts.maintenance_install import HELPER, LIBRARY_MODULES
+from scripts.maintenance_install import HELPER, LIBRARY_MODULES, InstallError
 from test_maintenance_install import InstallerFixture
 
 
 class InstalledTests(InstallerFixture):
+    def test_upgrade_staggers_only_the_exact_owned_schedule(self):
+        installer = UpgradeInstaller(self.paths, self.ask, self.output)
+        path = self.paths.path(service.CRON)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = ("# media-manager library checks Eastern time and maintenance locks\n"
+               "*/5 * * * * root /usr/local/sbin/media-maintenance library-tick\n")
+        path.write_text(old)
+        path.chmod(0o644)
+        installer.schedule(service.CRON, service.SCHEDULE, previous=service.LEGACY_SCHEDULE)
+        self.assertEqual(path.read_text(), service.SCHEDULE)
+        self.assertIn("*/5 * * * * root /usr/bin/sleep 30 && exec /usr/local/sbin/media-maintenance library-tick",
+                      path.read_text())
+        before = path.stat().st_mtime_ns
+        installer.schedule(service.CRON, service.SCHEDULE, previous=service.LEGACY_SCHEDULE)
+        self.assertEqual(path.stat().st_mtime_ns, before)
+        custom = old.replace("*/5", "*/10")
+        path.write_text(custom)
+        with self.assertRaises(InstallError):
+            installer.schedule(service.CRON, service.SCHEDULE, previous=service.LEGACY_SCHEDULE)
+        self.assertEqual(path.read_text(), custom)
+
     def test_actual_extensionless_entry_outside_checkout_without_driver(self):
         installer = UpgradeInstaller(self.paths, self.ask, self.output)
         installer.helper()
@@ -57,7 +78,11 @@ with patch.object(os,"geteuid",return_value=0),patch.object(Path,"lstat",owned),
             [sys.executable, "-I", "-B", "-c", program, str(entry), str(self.root)],
             cwd=self.root,
         )
-        self.assertEqual(json.loads(output), dict(reviewed=False, enabled=False))
+        result = json.loads(output)
+        self.assertFalse(result["reviewed"])
+        self.assertFalse(result["enabled"])
+        self.assertEqual(result["status"], "waiting")
+        self.assertTrue(result["reason"])
 
 
 class Enrollment(unittest.TestCase):
@@ -114,7 +139,9 @@ class Enrollment(unittest.TestCase):
             self.assertFalse(json.loads(self.control.read_text())["enabled"])
             setup.setup(self.installer, True)
             self.assertTrue(json.loads(self.control.read_text())["enabled"])
-            self.installer.schedule.assert_called_with(service.CRON, service.SCHEDULE)
+            self.installer.schedule.assert_called_with(
+                service.CRON, service.SCHEDULE, previous=service.LEGACY_SCHEDULE
+            )
 
     def test_existing_preview_is_not_repeated_and_never_runs_repairs(self):
         self.control.write_text(json.dumps(dict(enabled=False, reviewed=True)))
@@ -148,11 +175,22 @@ class AdmissionTests(unittest.TestCase):
             "detail": "done",
         }
         (self.path / "state.json").write_text(json.dumps(self.state))
+        control = self.path / "control.json"
+        control.write_text('{"enabled":false,"reviewed":false}')
+        config = self.path / "config.json"
+        config.write_text('{"database":{}}')
+        remote = self.path / "remote.json"
+        remote.write_text("{}")
         for m in (
+            patch.multiple(service, STATE=self.path, CONTROL=control, CONFIG=config, REMOTE_CONFIG=remote),
+            patch.object(service, "private_directory"),
+            patch.object(service, "root_config", side_effect=lambda p: json.loads(p.read_bytes())),
             patch.object(service, "JOURNAL", self.path),
             patch.object(service, "managed_installation", return_value=True),
             patch.object(service, "clock", return_value=datetime(2026, 12, 13, 8)),
-            patch.object(service, "private_file"),
+            patch.object(service, "private_file", side_effect=lambda p, **kw: p.read_bytes()),
+            patch.object(service, "catalog"),
+            patch.object(service, "notify"),
             patch.object(service, "Workflow"),
             patch.object(service, "backup_lock"),
             patch.object(service, "remote", return_value={"active": False}),
@@ -176,7 +214,7 @@ class AdmissionTests(unittest.TestCase):
     def test_real_coordinator_lock_contended_and_held_until_exit(self):
         with self.lock.open("r+") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
-            with self.assertRaises(BlockingIOError), service.admitted({}):
+            with patch.object(service, "JOURNAL_WAIT_SECONDS", 0), self.assertRaises(service.Pause), service.admitted({}):
                 self.fail("unexpected grant")
             service.Workflow.assert_not_called()
             fcntl.flock(other, fcntl.LOCK_UN)
@@ -190,6 +228,9 @@ class AdmissionTests(unittest.TestCase):
 
     def test_unconfirmed_remote_or_integrity_hold_blocks(self):
         service.remote.return_value = {"active": True}
+        with self.assertRaisesRegex(service.Pause, "Media host"), service.admitted({}):
+            self.fail("unexpected grant")
+        service.remote.return_value = {}
         with self.assertRaises(ValueError), service.admitted({}):
             self.fail("unexpected grant")
         service.remote.reset_mock()
@@ -199,3 +240,108 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(RuntimeError), service.admitted({}):
             self.fail("unexpected grant")
         service.remote.assert_not_called()
+
+    def test_short_coordinator_poll_releases_then_preview_runs_once(self):
+        with self.lock.open("r+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+
+            def release(seconds):
+                self.assertEqual(seconds, 1)
+                self.assertIn("journal", service.status_report()["reason"])
+                service.catalog.assert_not_called()
+                fcntl.flock(other, fcntl.LOCK_UN)
+
+            with (patch.object(service.time, "sleep", side_effect=release),
+                  patch.object(service, "Worker") as worker,
+                  patch.object(service, "report"), patch.object(service, "publish", return_value=True)):
+                worker.return_value.receipts = []
+                worker.return_value.scan.return_value = {"mode": "preview"}
+                self.assertEqual(service.tick(), 0)
+                self.assertEqual(service.tick(), 0)
+                worker.return_value.scan.assert_called_once_with(True)
+                worker.return_value.repairs.assert_not_called()
+        report = service.status_report()
+        self.assertEqual(report["status"], "idle")
+        self.assertTrue(report["reviewed"])
+        self.assertFalse(report["enabled"])
+        self.assertNotIn("last_progress", report)
+        self.assertNotIn("last_error", report)
+
+    def test_timeout_saves_wait_without_access_or_failure_alert(self):
+        now = [10.0]
+
+        def advance(seconds):
+            now[0] += seconds
+
+        with (self.lock.open("r+") as other,
+              patch.object(service.time, "monotonic", side_effect=lambda: now[0]),
+              patch.object(service.time, "sleep", side_effect=advance)):
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertEqual(service.tick(), 0)
+        self.assertEqual(now[0], 25)
+        report = service.status_report()
+        self.assertEqual(report["status"], "waiting")
+        self.assertIn("15 seconds", report["reason"])
+        self.assertNotIn("last_error", report)
+        self.assertEqual((self.path / "progress.json").stat().st_mode & 0o777, 0o600)
+        service.catalog.assert_not_called()
+        service.Workflow.assert_not_called()
+        service.notify.assert_not_called()
+
+    def test_new_maintenance_session_wins_during_wait(self):
+        with self.lock.open("r+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+
+            def activate(seconds):
+                (self.path / "state.json").write_text(json.dumps(dict(self.state, active=True)))
+                fcntl.flock(other, fcntl.LOCK_UN)
+
+            with patch.object(service.time, "sleep", side_effect=activate):
+                self.assertEqual(service.tick(), 0)
+        self.assertIn("active", service.status_report()["reason"])
+        service.backup_lock.assert_not_called()
+        service.catalog.assert_not_called()
+
+    def test_drain_window_stops_retry_and_stale_wait_expires(self):
+        with self.lock.open("r+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            service.clock.return_value = datetime(2026, 12, 14, 1, 39, 59)
+
+            def drain(seconds):
+                service.clock.return_value = datetime(2026, 12, 14, 1, 40)
+
+            with patch.object(service.time, "sleep", side_effect=drain):
+                self.assertEqual(service.tick(), 0)
+        self.assertEqual(service.status_report()["reason"], service.WINDOW_REASON)
+        service.clock.return_value = datetime(2026, 12, 14, 6)
+        self.assertIn("next scheduled", service.status_report()["reason"])
+        service.catalog.assert_not_called()
+        service.notify.assert_not_called()
+
+    def test_overlap_leaves_live_progress_alone_and_stale_progress_is_not_running(self):
+        with service.worker_lock() as acquired:
+            self.assertTrue(acquired)
+            service.progress("Checking playback", checked=100)
+            self.assertEqual(service.tick(), 0)
+            self.assertEqual(service.status_report()["status"], "running")
+            self.assertEqual(service.status_report()["last_progress"]["checked"], 100)
+        self.assertEqual(service.status_report()["status"], "waiting")
+        service.catalog.assert_not_called()
+
+    def test_busy_usb_is_waiting_but_guard_error_stays_a_failure(self):
+        busy = service.BackupError("lock busy")
+        busy.__cause__ = BlockingIOError()
+        service.backup_lock.side_effect = busy
+        self.assertEqual(service.tick(), 0)
+        self.assertIn("USB", service.status_report()["reason"])
+        service.notify.assert_not_called()
+        service.backup_lock.side_effect = None
+        service.Workflow.return_value.__enter__.return_value.require_no_integrity_hold.side_effect = (
+            service.GuardedError("private fixture details")
+        )
+        self.assertEqual(service.tick(), 1)
+        report = service.status_report()
+        self.assertEqual(report["status"], "error")
+        self.assertNotIn("private fixture", json.dumps(report))
+        service.notify.assert_called_once()
+        service.catalog.assert_not_called()

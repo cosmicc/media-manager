@@ -1,7 +1,7 @@
 """Weekly OMV library inventory and guarded cleanup. Never loaded by Guard."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import base64
 import fcntl
@@ -28,8 +28,9 @@ from maintenance import (
     send_pushover,
 )
 from media_backup import check_sources, check_branches
+from media_backup_common import BackupError
 from media_backup_control import backup_lock
-from snapraid_guarded import Workflow, private_file, managed_installation
+from snapraid_guarded import GuardedError, Workflow, private_file, managed_installation
 from library_arr import Arr, Index
 from library_database import catalog
 from library_files import (
@@ -53,10 +54,16 @@ CONFIG = STATE / "config.json"
 CONTROL = STATE / "control.json"
 JOURNAL = Path("/var/lib/torrent-guard-maintenance")
 CRON = "/etc/cron.d/media-manager-library"
-SCHEDULE = (
+LEGACY_SCHEDULE = (
     "# media-manager library checks Eastern time and maintenance locks\n"
     "*/5 * * * * root /usr/local/sbin/media-maintenance library-tick\n"
 )
+SCHEDULE = (
+    "# media-manager library checks after the minute's maintenance poll\n"
+    "*/5 * * * * root /usr/bin/sleep 30 && exec /usr/local/sbin/media-maintenance library-tick\n"
+)
+JOURNAL_WAIT_SECONDS = 15
+WINDOW_REASON = "Reserved maintenance window (01:40 to 06:00 Eastern)"
 LOG = logging.getLogger(__name__)
 
 
@@ -81,7 +88,28 @@ def check_window():
     """Leave a 20-minute drain window for the daily maintenance hold."""
     now = clock()
     if 100 <= now.hour * 60 + now.minute < 360:
-        raise Pause()
+        raise Pause(WINDOW_REASON)
+
+
+def acquire_journal(journal):
+    """Give a short coordinator poll time to finish without queuing behind maintenance."""
+    deadline = time.monotonic() + JOURNAL_WAIT_SECONDS
+    waiting = False
+    while True:
+        check_window()
+        if waiting and time.monotonic() >= deadline:
+            raise Pause(f"Maintenance journal still busy after {JOURNAL_WAIT_SECONDS} seconds")
+        try:
+            fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if not waiting:
+                progress("Waiting", reason="Maintenance journal lock is busy")
+                waiting = True
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    check_window()
+    if waiting:
+        progress("Validating OMV maintenance state")
 
 
 def remote(config, verb):
@@ -106,22 +134,32 @@ def admitted(config):
     check_window()
     require(managed_installation())
     with (JOURNAL / "lock").open("r+") as journal:
-        fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_journal(journal)
         if not os.path.lexists(JOURNAL / "state.json"):
-            raise Pause()
+            raise Pause("Waiting for the first completed OMV maintenance session")
         private_file(JOURNAL / "state.json", private=True)
         state = Coordinator(JOURNAL, DEFAULT_STATUS).state
-        if (
-            not state
-            or state.get("role") != "omv"
-            or state["active"]
-            or not (0 < state.get("finished_at", 0) <= time.time() - 60)
-        ):
-            raise Pause()
-        with backup_lock() as usb, Workflow(diff_timeout=600) as workflow:
-            workflow.writer_lock()
+        if not state or state.get("role") != "omv":
+            raise Pause("No verified OMV maintenance session")
+        if state["active"]:
+            raise Pause("OMV maintenance is active or held for review")
+        if not (0 < state.get("finished_at", 0) <= time.time() - 60):
+            raise Pause("Waiting for confirmed OMV completion and the 60-second grace period")
+        progress("Checking backup and SnapRAID guards")
+        with ExitStack() as locks:
+            try:
+                usb = locks.enter_context(backup_lock())
+                workflow = locks.enter_context(Workflow(diff_timeout=600))
+                workflow.writer_lock()
+            except (BackupError, GuardedError) as error:
+                if isinstance(error.__cause__, BlockingIOError):
+                    raise Pause("USB backup or guarded array lock is busy") from error
+                raise
             workflow.require_no_integrity_hold()
-            require(remote(config, "check").get("active") is False)
+            active = remote(config, "check").get("active")
+            if active is True:
+                raise Pause("Media host maintenance is still active")
+            require(active is False)
             check_window()
             yield workflow, (journal.fileno(), usb.fileno(), *workflow.fds)
 
@@ -548,20 +586,27 @@ def progress(stage, **counts):
     )
 
 
-def run_tick():
-    """Resume the latest weekly slot after holds, or poll only outstanding repairs."""
-    private_directory(STATE)
-    config = json.loads(private_file(CONFIG, private=True))
-    control = json.loads(private_file(CONTROL, private=True))
-    current = slot(clock())
+def scan_due(control, current):
+    """Apply the same preview and weekly approval rules to the worker and status."""
     preview = control["enabled"] is False
     require(
         type(control["enabled"]) is bool
         and (preview or control.get("reviewed") is True)
     )
-    scan = not control.get("reviewed") if preview else control.get("slot", "") < current
+    return not control.get("reviewed") if preview else control.get("slot", "") < current
+
+
+def run_tick():
+    """Resume the latest weekly slot after holds, or poll only outstanding repairs."""
+    config = json.loads(private_file(CONFIG, private=True))
+    control = json.loads(private_file(CONTROL, private=True))
+    current = slot(clock())
+    preview = control["enabled"] is False
+    scan = scan_due(control, current)
     if not scan and not control.get("pending") and not control.get("delivery"):
         return
+    check_window()
+    progress("Checking library prerequisites")
     settings = root_config(REMOTE_CONFIG)
     with admitted(settings) as (workflow, guards):
         # A competing cron tick or installer may have finished while we waited.
@@ -606,12 +651,73 @@ def run_tick():
             (STATE / "progress.json").unlink(missing_ok=True)
 
 
+@contextmanager
+def worker_lock(*, probe=False):
+    """Serialize library ticks on the private directory, independently of maintenance."""
+    fd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if probe else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            acquired = False
+        else:
+            acquired = True
+        yield acquired
+    finally:
+        os.close(fd)
+
+
+def status_report():
+    """Describe live worker ownership and saved observations without probing media."""
+    with worker_lock(probe=True) as free:
+        running = not free
+    report = root_config(STATE / "control.json")
+    for name, key in (("progress", "last_progress"), ("failure", "last_error")):
+        try:
+            report[key] = root_config(STATE / (name + ".json"))
+        except FileNotFoundError:
+            pass
+    previous = report.get("last_progress", {})
+    waiting = previous.get("stage") == "Waiting"
+    if running:
+        if waiting:
+            report.update(status="waiting", reason=previous["reason"])
+        else:
+            report.update(status="running", reason=previous.get("stage", "Starting library check"))
+    elif report.get("last_error") and not waiting:
+        report.update(status="error", reason="Library check failed. See last_error.")
+    elif scan_due(report, slot(clock())) or report.get("pending") or report.get("delivery"):
+        try:
+            check_window()
+        except Pause as pause:
+            reason = str(pause)
+        else:
+            reason = "Waiting for the next scheduled library check"
+            if waiting and previous["reason"] != WINDOW_REASON:
+                reason = previous["reason"]
+        report.update(status="waiting", reason=reason)
+    else:
+        reason = "No weekly scan due" if report["enabled"] else "Inventory ready for review"
+        report.update(status="idle", reason=reason)
+    return report
+
+
 def tick():
+    """Keep overlapping cron attempts from replacing the active worker's diagnostics."""
+    private_directory(STATE)
+    with worker_lock() as acquired:
+        if not acquired:
+            return 0
+        return _run_exclusive()
+
+
+def _run_exclusive():
     """A cron error never changes the maintenance journal or prints credentials."""
     try:
         run_tick()
         return 0
-    except (BlockingIOError, Pause):
+    except Pause as pause:
+        progress("Waiting", reason=str(pause))
         return 0
     except Exception as error:
         # The DB driver is optional on non-enrolled hosts. Never expose a DSN,
@@ -620,7 +726,11 @@ def tick():
         LOG.error(
             "Library processing withheld (%s). Check library-status on OMV.", name
         )
-        private_directory(STATE)
+        # A failed retry supersedes any earlier waiting observation.
+        if (STATE / "progress.json").exists():
+            previous = root_config(STATE / "progress.json")
+            if previous.get("stage") == "Waiting":
+                (STATE / "progress.json").unlink(missing_ok=True)
         if not (STATE / "failure.json").exists():
             atomic_json(
                 STATE / "failure.json", dict(error=name, at=int(time.time())), 0o600

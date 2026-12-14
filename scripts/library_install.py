@@ -13,7 +13,7 @@ import secrets
 from library_arr import Arr, positive
 from library_database import catalog, provision
 from library_files import KINDS, directory, require
-from library_service import CONFIG, CONTROL, CRON, SCHEDULE, STATE, verify_sources
+from library_service import CONFIG, CONTROL, CRON, LEGACY_SCHEDULE, SCHEDULE, STATE, verify_sources
 from maintenance import atomic_json, root_config
 from media_backup import source_identity, identity, mount_info, no_nested_mounts
 from scripts.install_prompts import ask_with_help
@@ -174,7 +174,7 @@ def dependencies(installer):
             timeout=900,
         )
         importlib.invalidate_caches()
-    installer.required(("ffmpeg", "ffprobe"))
+    installer.required(("ffmpeg", "ffprobe", "/usr/bin/sleep"))
     importlib.import_module("psycopg")
 
 
@@ -257,7 +257,7 @@ def setup(installer, enable=False):
 
         control.update(enabled=True, slot=slot(clock()))
         atomic_json(CONTROL, control, 0o600)
-    installer.schedule(CRON, SCHEDULE)
+    installer.schedule(CRON, SCHEDULE, previous=LEGACY_SCHEDULE)
     installer.output(
         "Library automatic processing enabled."
         if control["enabled"]
