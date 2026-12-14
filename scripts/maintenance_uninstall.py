@@ -16,6 +16,7 @@ import pwd
 import re
 import stat
 import sys
+import time
 from typing import Callable
 
 if __package__:
@@ -342,7 +343,8 @@ class Uninstaller:
         return marker, journals
 
     @contextmanager
-    def locks(self, journals: list[Path], *, backup_lock_factory: Callable | None = None):
+    def locks(self, journals: list[Path], *, backup_lock_factory: Callable | None = None,
+              drain_library: bool = False):
         """Hold locks in journal, watcher, backup, array order until context exit.
 
         Setup supplies the standalone-compatible backup context to create its
@@ -367,10 +369,18 @@ class Uninstaller:
                 stream = stack.enter_context(os.fdopen(fd, "rb"))
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise InstallError("Unexpected journal lock type; operation withheld: " + str(lock))
-                try:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as exc:
-                    raise InstallError("Maintenance journal is busy; operation withheld: " + str(lock)) from exc
+                # A legacy playback child may retain the journal after its parent
+                # exits. Once we own the journal no new music reads can start.
+                wait = drain_library and lock in (locks[0], locks[-1])
+                deadline = time.monotonic() + 60
+                while True:
+                    try:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError as exc:
+                        if not wait or time.monotonic() >= deadline:
+                            raise InstallError("Maintenance journal is busy; operation withheld: " + str(lock)) from exc
+                        time.sleep(0.25)
             yield
 
     def remove(self, role: str, marker: Path | None, journals: list[Path]) -> None:

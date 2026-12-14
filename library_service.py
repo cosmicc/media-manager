@@ -63,6 +63,8 @@ SCHEDULE = (
     "# media-manager library checks after the minute's maintenance poll\n"
     "*/5 * * * * root /usr/bin/sleep 30 && exec /usr/local/sbin/media-maintenance library-tick\n"
 )
+SETUP_LOCK = Path("/run/lock/torrent-guard-setup-omv.lock")
+SETUP_REASON = "Library inventory paused for OMV setup"
 JOURNAL_WAIT_SECONDS = 15
 WINDOW_REASON = "Reserved maintenance window (01:40 to 06:00 Eastern)"
 LOG = logging.getLogger(__name__)
@@ -90,6 +92,19 @@ def check_window():
     now = clock()
     if 100 <= now.hour * 60 + now.minute < 360:
         raise Pause(WINDOW_REASON)
+
+
+def scan_checkpoint() -> None:
+    """Yield at a read boundary when setup owns its live lock, never just on file existence."""
+    check_window()
+    try:
+        with _lock(SETUP_LOCK, fcntl.LOCK_SH, allow_sticky=True):
+            pass
+    except FileNotFoundError:
+        # The runtime lock directory is volatile across reboots.
+        return
+    except BlockingIOError as error:
+        raise Pause(SETUP_REASON) from error
 
 
 def acquire_journal(journal, *, shared=False):
@@ -380,7 +395,7 @@ class Worker:
             for path, f in items.items():
                 if f.category != "video" and path not in index.managed:
                     continue
-                check_window()
+                scan_checkpoint()
                 cached = cache.get(f.key)
                 now = int(time.time())
                 if due(f, cached, now) and not (
@@ -550,10 +565,11 @@ class Worker:
         proposals = []
         for kind, api in self.apps.items():
             progress("Reading " + api.route + " inventory")
-            index = Index(api, check_window)
+            scan_checkpoint()
+            index = Index(api, scan_checkpoint)
             empty = {}
             items = {
-                f.path: f for f in discover(kind, self.roots[kind], check_window, empty)
+                f.path: f for f in discover(kind, self.roots[kind], scan_checkpoint, empty)
             }
             # Empty managed roots, unknown directories and system folders stay in place.
             self.empty[kind] = {
@@ -567,7 +583,7 @@ class Worker:
                 )
             }
             proposals.extend([kind, p, "empty", []] for p in self.empty[kind])
-            index.identify(items.values(), check_window)
+            index.identify(items.values(), scan_checkpoint)
             progress("Checking playback", files=len(items))
             checks = self.check_files(index, items, cache)
             actions = plan(items, index, {p: r for p, (r, _) in checks.items()})
@@ -580,7 +596,7 @@ class Worker:
                 for p, external in index.registrations.items()
             )
             groups.append((index, items, checks, actions))
-        check_window()
+        scan_checkpoint()
         require(self.roots == verify_sources(self.config))
         if preview:
             atomic_json(STATE / "preview.json", {"proposals": proposals}, 0o600)
@@ -669,7 +685,7 @@ def run_tick():
     scan = scan_due(control, current)
     if not scan and not control.get("pending") and not control.get("delivery"):
         return
-    check_window()
+    scan_checkpoint()
     progress("Checking library prerequisites")
     settings = root_config(REMOTE_CONFIG)
     with admitted(settings, scan=scan) as (workflow, guards):

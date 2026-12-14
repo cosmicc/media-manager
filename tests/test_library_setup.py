@@ -186,7 +186,8 @@ class AdmissionTests(unittest.TestCase):
         remote = self.path / "remote.json"
         remote.write_text("{}")
         for m in (
-            patch.multiple(service, STATE=self.path, CONTROL=control, CONFIG=config, REMOTE_CONFIG=remote),
+            patch.multiple(service, STATE=self.path, CONTROL=control, CONFIG=config,
+                           REMOTE_CONFIG=remote, SETUP_LOCK=self.path / "setup.lock"),
             patch.object(service, "private_directory"),
             patch.object(service, "root_config", side_effect=lambda p: json.loads(p.read_bytes())),
             patch.object(service, "JOURNAL", self.path),

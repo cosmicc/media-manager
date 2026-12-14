@@ -3,6 +3,26 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.4 - 12.14.2026
+
+### Added
+
+- Pause OMV library inventory at a checkpoint during upgrades. After success,
+  immediately request a fresh scan that reuses saved playback checks.
+
+### Changed
+
+- Allow a verified 5.2 or 5.3 inventory-only playback preview to stop for
+  the first upgrade. Update the OMV checkout with `git pull --ff-only`
+  as its owner before running the old installer during an active preview.
+  Uncommitted playback checks may repeat.
+
+### Fixed
+
+- Prevent a long library scan from blocking installer updates. Wait for
+  playback and music read locks to drain and keep maintenance, backup,
+  recovery and approval checks in force.
+
 ## 5.3 - 12.14.2026
 
 ### Added

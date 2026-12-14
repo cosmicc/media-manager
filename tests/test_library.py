@@ -3,6 +3,7 @@
 import base64
 from collections import Counter
 from datetime import datetime
+import fcntl
 import json
 from pathlib import Path
 import tempfile
@@ -110,6 +111,7 @@ class LibraryTests(unittest.TestCase):
         }
         for m in (
             patch.object(service, "STATE", self.state),
+            patch.object(service, "SETUP_LOCK", self.base / "setup.lock"),
             patch.object(service, "verify_sources", return_value=self.roots),
             patch.object(service, "Arr", side_effect=lambda kind, _: self.apps[kind]),
             patch.object(service, "clock", return_value=datetime(2026, 12, 13, 7)),
@@ -148,6 +150,31 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse((self.base / ".media-manager-quarantine").exists())
         self.assertEqual(len(self.db.publish.call_args.args[0]["file_episodes"]), 4)
         self.assertEqual(maintenance.library_status(report), report)
+
+    def test_installer_pause_flushes_partial_playback_batch_and_reuses_checks(self):
+        """Pause before the next file, keep the slot due and reuse checked identities."""
+        checked = {}
+        def save(rows):
+            for kind, path, token, result, now in rows:
+                checked[kind, path] = (token, result, now)
+
+        self.db.checkpoint.side_effect = save
+        with service.SETUP_LOCK.open("wb") as setup:
+            def request_setup(*args):
+                fcntl.flock(setup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return "passed"
+
+            service.playback.side_effect = request_setup
+            with self.assertRaisesRegex(service.Pause, service.SETUP_REASON):
+                self.worker.scan(False)
+            self.assertEqual(len(checked), 1)
+            self.db.publish.assert_not_called()
+            self.worker.workflow.writer_lock.assert_not_called()
+        service.playback.side_effect = None
+        self.db.cache.return_value = dict(checked)
+        self.worker.scan(False)
+        self.assertEqual(service.playback.call_count, 3)
+        self.db.publish.assert_called_once()
 
     def test_read_only_passes_never_request_writer_access(self):
         """An enabled pass containing only review items remains read-only too."""

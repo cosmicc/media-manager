@@ -1,7 +1,7 @@
 """One entry point for media-host deployment and OMV maintenance setup/upgrades."""
 import argparse
 import ast
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import getpass
 import grp
@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from maintenance import (atomic_json, ssh_command, pushover_keys,
                          USB_STATUS_DIRECTORY, USB_STATUS_CRON, USB_STATUS_SCHEDULE)
@@ -283,10 +284,14 @@ def matching_guard_marker(state: dict, marker: dict | None) -> bool:
 
 
 @contextmanager
-def idle_setup(role: str, *, repair_held_helpers: bool = False):
+def idle_setup(role: str, *, repair_held_helpers: bool = False, pause_scans: bool = True):
     """Refuse upgrades during observed maintenance and serialize local setup runs."""
     checks = Uninstaller()
-    if checks.processes(allow_music_broker=role == 'omv'):
+    processes = checks.processes(allow_music_broker=role == 'omv')
+    coordinate = role == "omv" and pause_scans and not repair_held_helpers
+    if coordinate:
+        from scripts.library_upgrade import library_tick, pause_library
+    if processes and (not coordinate or not all(library_tick(pid) for pid in processes)):
         raise InstallError("Maintenance/SnapRAID is running; rerun this installer after it finishes")
     private = Path("/var/lib/torrent-guard-maintenance" + ("-agent" if role == "media" else ""))
 
@@ -320,11 +325,21 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
     lock_path = Path("/run/lock/torrent-guard-setup-" + role + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "r+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise InstallError("Another installer is running: " + str(lock_path)) from exc
+    with os.fdopen(descriptor, "r+") as lock, ExitStack() as setup:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or info.st_nlink != 1):
+            raise InstallError("Unsafe installer lock")
+        # A library checkpoint probes this same lock very briefly in shared mode.
+        for attempt in range(4):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if not processes or attempt == 3:
+                    raise InstallError("Another installer is running: " + str(lock_path)) from exc
+                time.sleep(0.05)
+        paused = setup.enter_context(pause_library(checks, processes)) if coordinate else False
         # The runtime uses the same journal lock. Keep a scheduler invocation
         # from starting between the inactivity check and helper replacement.
         installer = Installer()
@@ -337,7 +352,8 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
         from media_backup_control import backup_lock
 
         with checks.locks([private / "state.json"],
-                          backup_lock_factory=backup_lock if role == "omv" else None):
+                          backup_lock_factory=backup_lock if role == "omv" else None,
+                          drain_library=paused):
             state = checks.json_data(private / "state.json")
             if not allowed(state):
                 raise InstallError("Maintenance started during setup; rerun after it finishes")
@@ -347,8 +363,13 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
                 current_marker = checks.json_data(Path(config['status_file']) if config else Path('/config/torrent-guard/maintenance.json'))
                 if not matching_guard_marker(state, current_marker):
                     raise InstallError("Guard hold changed during repair; operation withheld")
-            if checks.processes(allow_music_broker=role == 'omv'):
-                raise InstallError("Maintenance worker appeared during setup; operation withheld")
+            # The worker releases its slot just before the interpreter exits.
+            # Recheck all processes. Never exempt a surviving worker at install.
+            deadline = time.monotonic() + 5
+            while remaining := checks.processes(allow_music_broker=role == 'omv'):
+                if not coordinate or not all(library_tick(pid) for pid in remaining) or time.monotonic() >= deadline:
+                    raise InstallError("Maintenance worker appeared during setup; operation withheld")
+                time.sleep(0.1)
             if repair_held_helpers and role == 'omv':
                 from snapraid_guarded import guarded_lock, LOCK
                 # The array lock is already held; exclude standalone guarded jobs too.
@@ -356,7 +377,7 @@ def idle_setup(role: str, *, repair_held_helpers: bool = False):
                 with guarded_lock(LOCK):
                     yield
             else:
-                yield
+                yield paused
 
 
 def configure_omv_schedule(installer: Installer, execute=run) -> None:
@@ -609,9 +630,9 @@ def main() -> int:
     if os.geteuid() != 0:
         parser.error("Run with sudo/root")
     setup_context = (idle_setup(args.role, repair_held_helpers=True)
-                     if args.repair_held_helpers else idle_setup(args.role))
+                     if args.repair_held_helpers else idle_setup(args.role, pause_scans=not args.enable_library))
     try:
-        with setup_context:
+        with setup_context as paused:
             if not args.no_update and update_checkout(ROOT):
                 # Release the setup lock before restarting with the new modules.
                 rerun = True
@@ -638,6 +659,9 @@ def main() -> int:
             os.execv(sys.executable, [sys.executable, str(ROOT / "install.py"), args.role, "--no-update"]
                      + (["--repair-held-helpers"] if args.repair_held_helpers else [])
                      + (["--enable-library"] if args.enable_library else []))
+        elif paused:
+            from scripts.library_upgrade import resume_library
+            resume_library()
     except (InstallError, BackupError, GuardedError, OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         print("Setup stopped: " + str(exc), file=sys.stderr)
         return 1

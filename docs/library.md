@@ -142,6 +142,32 @@ completed scan, its age, size and counts. File names stay off the dashboard.
   later weekly scan. No SnapRAID limit is relaxed. Other writers can still
   cause a later sync hold. Weekly Pushover counts use the existing OMV keys.
 
+## Installer pause and restart
+
+Normal OMV setup in v5.4 requests a pause through its live setup lock.
+The worker checks between inventory operations, finishes the current sample
+and saves the partial playback batch. It leaves the weekly slot or initial
+preview due. Work already making changes must finish or yield normally.
+Setup waits up to five minutes for the worker slot and keeps it through
+helper replacement. It still refuses active maintenance and recovery holds.
+
+For the [first upgrade](../INSTALL.md#upgrade-during-a-library-scan), the
+installer recognizes the released 5.2 and 5.3 helpers. Only a root-owned
+inventory-only worker checking playback with matching code, command,
+interpreter, inactive journal and kernel lock ownership can receive SIGTERM
+through a process descriptor. It never signals a group or playback child.
+An unfinished batch may be checked again. The installer waits for inherited
+guards to close. An uncertain identity or busy guard prevents installation.
+
+After success, setup releases its locks and uses a transient systemd service
+to request the normal `library-tick` immediately. This rebuilds inventory
+and decisions, reuses matching saved playback checks and runs the usual
+window, maintenance, storage and approval checks. The per-run count can
+restart at zero. Check `sudo media-maintenance library-status` for progress
+or a wait. A failed setup does not dispatch a restart. Correct any setup
+error and rerun the installer. The five-minute schedule remains in place
+if immediate dispatch fails. No manual change to the approval flag is needed.
+
 ## Concurrent Music Manager reads
 
 Starting in v5.3, the initial preview and the inventory and playback phase
