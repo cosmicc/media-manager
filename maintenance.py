@@ -672,6 +672,34 @@ class ArrayHold(MaintenanceError):
     """An array precheck/health incident requiring explicit operator recovery."""
 
 
+@dataclass(frozen=True)
+class DeferredScrub:
+    """A bundled pre-scrub diff prevented launch after a successful sync."""
+
+    report: dict
+
+
+def valid_scrub_deferral(state: dict, report: dict | None) -> bool:
+    """Validate live or saved skip evidence independently of the guarded engine."""
+    from torrent_guard_array import CommandResult, DIFF_LIMIT_KEYS, evaluate_pre_sync
+
+    percent = state.get("diff_max_changed_percent")
+    config = state.get("array_config_path")
+    if (state.get("role") != "omv" or state.get("array_checks_v1") is not True
+            or state["jobs"].get("sync") != "complete" or state.get("backup_only")
+            or not isinstance(state.get("pre_sync"), dict) or state["pre_sync"].get("passed") is not True
+            or state.get("scrub_result_pending") or state.get("scrub_policy_pending")
+            or type(percent) is not int or not 1 <= percent <= 100
+            or not isinstance(config, str) or not config
+            or not isinstance(report, dict) or report.get("state") != "diff"
+            or report.get("config") != config or not isinstance(report.get("limits"), dict)
+            or set(report["limits"]) != set(DIFF_LIMIT_KEYS)):
+        return False
+    # Reuse the coordinator's count, configuration and percentage validation.
+    result = CommandResult(0, "TG_DIFF_V1 " + json.dumps(report), True)
+    return evaluate_pre_sync(result, percent, config)["passed"]
+
+
 def startup_boot_id() -> str:
     """Bind persisted monotonic startup deadlines to this Linux boot."""
     boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -715,11 +743,17 @@ class Coordinator:
                 or any(phase not in ("pending", "running", "complete", "failed", "cancelled")
                        for phase in self.state["jobs"].values())):
             raise ValueError("Invalid maintenance journal; preserve it for operator recovery")
+        if self.state and "scrub_deferred" in self.state and (
+                self.state["jobs"].get("scrub") != "cancelled"
+                or not valid_scrub_deferral(self.state, self.state["scrub_deferred"])):
+            raise ValueError("Invalid deferred scrub evidence; preserve the maintenance journal")
         if self.state and (
                 self.state.get('disposition') == 'cancelled' and (
                     self.state['active'] or not isinstance(self.state.get('cancellation'), dict)
                     or self.state['cancellation'].get('phase') != 'complete')
-                or 'cancelled' in self.state['jobs'].values() and not self.state.get('cancellation')):
+                or not self.state.get('cancellation') and any(
+                    phase == 'cancelled' and (job != 'scrub' or 'scrub_deferred' not in self.state)
+                    for job, phase in self.state['jobs'].items())):
             raise ValueError('Invalid cancellation journal; preserve it for operator recovery')
         if self.state and 'cancellation' in self.state:
             intent = self.state['cancellation']
@@ -851,6 +885,14 @@ class Coordinator:
             self.state["job_failure"] = {"job": job, "kind": "launch", "at": time.time()}
             self.save()
             raise MaintenanceError("Could not execute SnapRAID " + job) from exc
+        if isinstance(result, DeferredScrub):
+            # Commit the reason and terminal phase together. Never credit a
+            # scrub duration, successful observation or catch-up progress.
+            self.state["jobs"]["scrub"] = "cancelled"
+            self.state["scrub_deferred"] = result.report
+            self.state["detail"] = "Sync complete. Scrub cancelled because files changed after sync."
+            self.save()
+            return
         self.state.setdefault("job_observed_seconds", {})[job] = duration
         self.state["jobs"][job] = "complete" if result.returncode == 0 else "failed"
         if result.returncode:
@@ -969,6 +1011,13 @@ class Coordinator:
             self.save()
             raise
 
+    def jobs_finished(self, *, before_backup: bool = False) -> bool:
+        """Only a validated pre-launch deferral can substitute for scrub completion."""
+        return all(phase == "complete" or (
+            job == "scrub" and phase == "cancelled" and not self.state.get("cancellation")
+            and valid_scrub_deferral(self.state, self.state.get("scrub_deferred"))
+        ) for job, phase in self.state["jobs"].items() if not (before_backup and job == "media_backup"))
+
     def tick(self, now: datetime | None = None) -> None:
         """Run the saved job plan sequentially, retaining the hold through overruns."""
         now = (now or datetime.now(ZONE)).astimezone(ZONE)
@@ -978,7 +1027,7 @@ class Coordinator:
             # an old active marker forever after a transient status write error.
             self.save()
             if self.state['active'] and self.state.get('restoring'):
-                if any(phase != 'complete' for phase in self.state['jobs'].values()):
+                if not self.jobs_finished():
                     raise MaintenanceError('Restoration intent conflicts with unfinished maintenance jobs')
                 self.restore()
                 return
@@ -1005,7 +1054,7 @@ class Coordinator:
             self.run_job("scrub")
         self.observe_scrub()
         self.finish_backup_phase()
-        if all(value == "complete" for value in jobs.values()):
+        if self.jobs_finished():
             self.restore()
         else:
             self.state["detail"] = "Maintenance active; waiting for 02:01 sync"
@@ -1275,6 +1324,7 @@ class RemoteCoordinator(Coordinator):
         if self.state and self.state.get("role") != "omv":
             raise MaintenanceError("This is not an OMV journal; do not move Docker-host recovery state here")
         self.connection = connection
+        self._tick_time: datetime | None = None
         from media_backup_control import configuration
         self.backup_settings = configuration(connection.get('media_backup'))
         self.status_snapshot: SnapraidStatus | None = None
@@ -1381,18 +1431,27 @@ class RemoteCoordinator(Coordinator):
                         + diff_summary((self.state.get("pre_sync") or {}).get("counts")))
         else:
             kind = "Daily catch-up" if self.state.get("scrub_reason") == "catchup" else "Weekly"
-            self.notify("scrub_start", "SnapRAID sync complete; scrub starting",
-                        f"Sync completed successfully. {kind} scrub is starting. "
+            bundled = getattr(self, "_guarded_workflow", None) is not None
+            title = "SnapRAID sync complete; checking for changes" if bundled else "SnapRAID sync complete; scrub starting"
+            action = "scrub checks are starting" if bundled else "scrub is starting"
+            self.notify("scrub_start", title,
+                        f"Sync completed successfully. {kind} {action}. "
                         "Sonarr and Radarr remain stopped.\n" + self.state.get("scrub_policy_detail", "")
                         + self.completion_times("sync"), status=True)
 
     def notify_complete(self) -> None:
         """Report completion only after the remote restoration acknowledgement."""
-        work = "Media backup session" if self.state.get("backup_only") else "Sync"
-        if "scrub" in self.state["jobs"]:
-            work += " and " + ("catch-up" if self.state.get("scrub_reason") == "catchup" else "weekly") + " scrub"
+        if "scrub_deferred" in self.state:
+            work = ("Sync completed successfully. Scrub cancelled because files changed after sync. "
+                    "Changes will wait for the next scheduled sync.\n"
+                    + diff_summary(self.state["scrub_deferred"]["counts"]))
+        else:
+            work = "Media backup session" if self.state.get("backup_only") else "Sync"
+            if "scrub" in self.state["jobs"]:
+                work += " and " + ("catch-up" if self.state.get("scrub_reason") == "catchup" else "weekly") + " scrub"
+            work += " completed successfully."
         self.notify("complete", "Maintenance complete" if self.state.get("backup_only") else "SnapRAID maintenance complete",
-                    work + " completed successfully. Sonarr and Radarr were restored "
+                    work + " Sonarr and Radarr were restored "
                     "to their original running states (previously running apps restarted).\n"
                     + self.state.get("scrub_policy_detail", "")
                     + self.completion_times("sync", "scrub", "media_backup")
@@ -1974,7 +2033,15 @@ class RemoteCoordinator(Coordinator):
         if workflow is None:
             return super().execute_job(path, job, options)
         try:
-            getattr(workflow, job)()
+            if job == "scrub":
+                report = workflow.scrub(allow_skip=self.state["jobs"].get("sync") == "complete"
+                                        and self.state.get("array_checks_v1") is True)
+                if report is not None:
+                    if not valid_scrub_deferral(self.state, report):
+                        raise MaintenanceError("Post-sync change report failed validation")
+                    return DeferredScrub(report)
+            else:
+                workflow.sync()
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             LOG.error("Bundled SnapRAID %s failed: %s", job, error)
             self._guarded_failure = self.guarded_failure(job, error, workflow)
@@ -2141,7 +2208,7 @@ class RemoteCoordinator(Coordinator):
         jobs = self.state['jobs']
         if jobs.get('media_backup') != 'pending':
             return
-        if any(jobs.get(job) not in (None, 'complete') for job in ('sync', 'scrub')):
+        if not self.jobs_finished(before_backup=True):
             return
         from media_backup_control import supervise
         if self.state.get('manual_precheck_required'):
@@ -2216,7 +2283,7 @@ class RemoteCoordinator(Coordinator):
         self.publish_backup()
 
     def restore(self) -> None:
-        """Finish idempotently after every scheduled OMV job succeeds."""
+        """Finish idempotently after the saved plan and required checks."""
         if self.state.get('cancellation'):
             raise MaintenanceError('Cancellation must finish through its dedicated restoration transaction')
         from contextlib import ExitStack
@@ -2243,7 +2310,12 @@ class RemoteCoordinator(Coordinator):
                 locks.enter_context(guarded_lock(LOCK))
                 Workflow().require_no_integrity_hold()
             self.remote("finish")
+            if "scrub_deferred" in self.state:
+                from maintenance_cancel import next_daily_date
+                completed = self._tick_time or datetime.now(ZONE)
+                self.state["cancel_resume_date"] = next_daily_date(self.state, completed).isoformat()
             self.state.update(active=False, finished_at=time.time(), detail=("Maintenance complete; Docker host confirmed restoration"
+                              + ("; scrub cancelled after post-sync file changes" if "scrub_deferred" in self.state else "")
                               + ("; USB backup failed" if self.state.get('backup_result') == 'failed' else "")))
             self.save()
             if 'media_backup' in self.state['jobs']:
@@ -2259,6 +2331,7 @@ class RemoteCoordinator(Coordinator):
 
     def tick(self, now: datetime | None = None) -> None:
         """Retry a lost finish acknowledgement without re-stopping restored apps."""
+        self._tick_time = now.astimezone(ZONE) if now else None
         self.status_snapshot = None  # Cached evidence belongs only to this invocation.
         self._guarded_observations = {}
         try:
@@ -2275,12 +2348,12 @@ class RemoteCoordinator(Coordinator):
                 notify_cancelled(self)
             if self.state and self.state.get('active') and poll_request(self):
                 return
-            if self.state and all(phase == "complete" for phase in self.state["jobs"].values()):
+            if self.state and self.jobs_finished():
                 if self.state["active"]:
                     self.plan_scrub()
                     self.observe_scrub()
                     self.finish_backup_phase()
-                    if not all(phase == "complete" for phase in self.state["jobs"].values()):
+                    if not self.jobs_finished():
                         super().tick(now)
                         return
                     self.restore()

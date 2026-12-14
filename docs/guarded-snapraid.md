@@ -77,6 +77,14 @@ diff** to detect file changes since sync. Post-scrub status both validates compl
 and measures coverage. Coverage and Pushover reuse these verified readings within
 the invocation. No historical file or previous-process cache authorizes a new job.
 
+For a [scheduled scrub after sync](maintenance.md#files-changed-after-sync),
+the bundled engine can return a validated change report before launching scrub.
+It rechecks the limits, preflight and integrity ledger under the writer locks.
+OMV validates the report against the saved array and percentage policy before
+recording the cancellation. No exit code or exception text alone qualifies.
+Missing, contradictory or duplicate counts, errors and unsynchronized parity
+retain the hold. The same coordinator audit stays open through the scrub gate.
+
 An already synchronized array can skip the sync operation. A standalone scrub,
 retry or restarted coordinator collects fresh pre-status; recovery may therefore
 need extra observations. Blocked/failed/incomplete checks preserve maintenance

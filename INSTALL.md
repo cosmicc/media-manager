@@ -58,8 +58,11 @@ The installer verifies restricted access, disables the two direct guarded-script
 jobs, and enables one coordinated OMV job. Sonarr/Radarr stop at 2am Eastern
 (with daylight saving time). Daily sync starts at 2:01am, followed by weekly
 Monday scrub. Automatic catch-up adds daily scrubs above 20% unscrubbed and
-returns to weekly at 5% or less. Apps stay stopped through planned jobs and
-resume after success. Existing guarded scrub limits remain in effect.
+returns to weekly at 5% or less. With the v5.1 bundled helpers, ordinary
+[changes after sync](docs/maintenance.md#files-changed-after-sync) within limits
+cancel only that scrub. Scheduled USB work and restoration keep their safety checks.
+This is automatic after the normal two-host upgrade. No configuration or cron
+changes are needed. An existing failed or interrupted hold still requires review.
 qBittorrent keeps running. The bundled pre-sync checks allow any number of added
 or moved files, cap removals at 100, and use saved limits for updated, copied,
 restored and relocated files. The removal/update percentage guard defaults to 5%. End-of-job SMART checks hold restoration on critical or
