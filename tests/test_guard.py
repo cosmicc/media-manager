@@ -18,6 +18,17 @@ class ClassificationTests(unittest.TestCase):
     def test_reject_exe_even_with_video(self):
         self.assertIn("Installer.EXE", classify([{"name": "Film.mp4"}, {"name": "extras/Installer.EXE"}]))
 
+    def test_skipped_exe_overrides_video_size_and_no_video_setting(self):
+        for size in (800_000_000, 1_000_000_000, 8_000_000_000):
+            for name in ("extras/Codec.EXE", r"extras\Preview.mkv.ExE.!qB", ".exe"):
+                with self.subTest(size=size, name=name):
+                    files = [{"name": "Movie.mkv", "size": size}, {"name": name, "priority": 0}]
+                    self.assertIn(name, classify(files, reject_no_video=False))
+
+    def test_small_video_and_similar_names_do_not_trigger_exe_rejection(self):
+        self.assertIsNone(classify([{"name": "extras.exe/Episode.mkv", "size": 150_000_000},
+                                    {"name": "notes.exe.txt"}, {"name": "ignored.ps1", "priority": 0}]))
+
     def test_windows_path_and_script(self):
         self.assertIn("script.ps1", classify([{"name": "folder\\script.ps1"}]))
 
@@ -121,9 +132,12 @@ class PollTests(unittest.TestCase):
         self.assertEqual(self.guard.store.entries(), [])
 
     def test_dry_run_no_api_mutations_or_journal(self):
+        self.qb.files.return_value = [{"name": "Movie.mkv"}, {"name": "setup.exe", "priority": 0}]
         cfg = Config(**{**self.cfg.__dict__, "dry_run": True})
         guard = Guard(cfg, self.qb, {"RADARR": self.arr})
-        guard.poll(now=self.now)
+        with self.assertLogs("media-manager", level="INFO") as logs:
+            guard.poll(now=self.now)
+        self.assertIn("setup.exe", "\n".join(logs.output))
         self.qb.stop.assert_not_called()
         self.arr.blocklist_and_remove.assert_not_called()
         self.qb.delete_with_data.assert_not_called()
@@ -182,14 +196,33 @@ class PollTests(unittest.TestCase):
         self.qb.delete_with_data.assert_not_called()
         self.assertEqual(self.guard.store.entries()[0][-2], "verify")
 
-    def test_unscoped_and_old_skipped(self):
+    def test_unscoped_skipped_and_old_incomplete_only_screened_for_exe(self):
         self.qb.torrents.return_value = [
             {"hash": "abcd", "name": "manual.exe", "category": "manual", "added_on": self.now - 10},
             {"hash": "efgh", "name": "old.exe", "category": "radarr", "added_on": self.now - 90000},
         ]
+        self.qb.files.return_value = [{"name": "notes.txt"}, {"name": "installer.msi"}]
         self.guard.poll(now=self.now)
-        self.qb.files.assert_not_called()
+        self.qb.files.assert_called_once_with("efgh")
         self.qb.stop.assert_not_called()
+
+    def test_exe_discovered_after_initial_acceptance_and_age_cutoff(self):
+        self.qb.files.return_value = [{"name": "Movie.mkv"}]
+        self.guard.poll(now=self.now)
+        self.qb.stop.assert_not_called()
+        self.qb.files.return_value.append({"name": "setup.EXE", "priority": 0})
+        self.guard.poll(now=self.now + 90000)
+        self.arr.blocklist_and_remove.assert_called_once_with(42)
+        self.qb.delete_with_data.assert_called_once_with("abcdef")
+
+    def test_exe_removed_after_stop_prevents_blocklisting_and_deletion(self):
+        files = [{"name": "Movie.mkv"}, {"name": "codec.exe", "priority": 0}]
+        self.qb.files.return_value = files
+        self.qb.stop.side_effect = lambda _: files.pop()
+        self.guard.poll(now=self.now)
+        self.qb.stop.assert_called_once()
+        self.arr.blocklist_and_remove.assert_not_called()
+        self.qb.delete_with_data.assert_not_called()
 
     def test_metadata_waits(self):
         self.qb.files.return_value = []

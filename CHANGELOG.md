@@ -3,6 +3,25 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.6 - 12.20.2026
+
+### Added
+
+- Screen every movie and TV torrent filename for `.exe`, including files
+  qBittorrent marks as skipped. Show this rule in Download Removal Rules.
+
+### Changed
+
+- Recheck the file list on every eligible poll, including older incomplete
+  downloads. Refresh ownership and rejection evidence before stopping and
+  blocklisting. Existing save, dry-run and filesystem protections still apply.
+
+### Fixed
+
+- A playable video can no longer hide a skipped executable. Guard requests
+  blocklisting and replacement from the owning Sonarr or Radarr instance
+  before deleting the download. Video size alone never triggers rejection.
+
 ## 5.5 - 12.20.2026
 
 ### Added

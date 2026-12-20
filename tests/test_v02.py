@@ -104,6 +104,31 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(self.guard.store.entries()[0][-1], "reject")
         self.arr.imported_history.assert_not_called()
 
+    def test_playable_mkv_with_skipped_exe_uses_only_owning_arr_before_delete(self):
+        for app, tag, size in (("RADARR", "movies", 850_000_000), ("SONARR", "tv", 2_000_000_000)):
+            with self.subTest(app=app):
+                self.torrent.update(tags=tag)
+                self.qbit.files.return_value = [
+                    {**self.file, "size": size},
+                    {"name": "extras/Player.ExE.!qB", "priority": 0, "progress": 0},
+                ]
+                clients = {key: Mock() for key in ("RADARR", "SONARR")}
+                config = Config(**{**self.cfg.__dict__, "tags": {"movies": "RADARR", "tv": "SONARR"}})
+                guard = Guard(config, self.qbit, clients, validator=self.validator)
+                self.addCleanup(guard.store.db.close)
+                order = []
+                self.qbit.stop.side_effect = lambda h: order.append(("stop", h))
+                clients[app].queue_by_hash.return_value = {"abcde1": 42}
+                clients[app].blocklist_and_remove.side_effect = lambda q: order.append(("replace", q))
+                self.qbit.delete_with_data.side_effect = lambda h: order.append(("delete", h))
+                guard.poll(now=NOW)
+                self.assertEqual(order, [("stop", "abcde1"), ("replace", 42),
+                                         ("stop", "abcde1"), ("delete", "abcde1")])
+                self.assertEqual(guard.store.entries()[0][-2:], ("verify", "reject"))
+                self.validator.inspect.assert_not_called()
+                clients[app].imported_history.assert_not_called()
+                self.assertFalse(clients["SONARR" if app == "RADARR" else "RADARR"].mock_calls)
+
     def test_save_tag_exempts_completed_imported_dangerous_and_no_media_releases(self):
         for filename in ("Movie 2026.mkv", "fake.exe", "notes.txt"):
             with self.subTest(filename=filename):
