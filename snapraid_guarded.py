@@ -629,6 +629,20 @@ def guarded_lock(path: Path, audit=None):
 
 
 
+def scrub_accessed_mb(fd: int) -> int | None:
+    """Read only a completed scrub's numeric transfer total from its own console."""
+    try:
+        # Progress updates use carriage returns and can span many megabytes.
+        offset = max(0, os.fstat(fd).st_size - 65536)
+        tail = os.pread(fd, 65536, offset)
+    except OSError:
+        return None  # Optional reporting must never change the job outcome.
+    matches = re.findall(
+        rb'(?:^|[\r\n]) *100% completed, +([0-9]{1,15}) MB accessed in [0-9]+:[0-9]{2} *(?=[\r\n]|$)',
+        tail)
+    return int(matches[0]) if len(matches) == 1 else None
+
+
 class Workflow:
     """One locked gate and synchronous operation; no cross-job gate reuse."""
 
@@ -644,6 +658,8 @@ class Workflow:
         self.diff_timeout = diff_timeout
         self.post_sync_verified = False
         self.scrub_failure = None
+        self.scrub_mb = None
+        self.scrub_before = None
         self.audit = None
 
     def __enter__(self):
@@ -765,7 +781,8 @@ class Workflow:
         self.last_detail = detail
         print(f'Starting {operation}. Console: {console}; details: {detail}', flush=True)
         from media_backup_common import ACTIVE_LOCK_FDS
-        fd = os.open(console, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        access = os.O_RDWR if operation == 'scrub' else os.O_WRONLY
+        fd = os.open(console, access | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as output:
             options = ({'timeout': self.status_timeout} if operation == 'status' else
                        {'timeout': self.diff_timeout} if operation == 'diff' else
@@ -777,6 +794,8 @@ class Workflow:
                                         pass_fds=tuple(sorted(set(self.fds) | ACTIVE_LOCK_FDS)),
                                         env={**os.environ, 'LC_ALL': 'C'}, check=False, **options)
                 outcome['exit_code'] = result.returncode
+                if operation == 'scrub' and result.returncode == 0:
+                    self.scrub_mb = scrub_accessed_mb(fd)
             except (OSError, subprocess.SubprocessError) as error:
                 outcome['failure'] = type(error).__name__
                 raise
@@ -816,6 +835,11 @@ class Workflow:
                     if len(fields) == 3 and fields[0] == 'summary':
                         if operation == 'diff' or getattr(self, 'repair_log_directory', None):
                             require(fields[1] not in summaries, 'Duplicate SnapRAID summary')
+                        if (operation == 'status' and fields[1] in ('has_unscrubbed', 'parity_block_count')
+                                and fields[1] in summaries):
+                            # Ambiguous optional counters cannot supply exact progress.
+                            summaries[fields[1]] = ''
+                            continue
                         summaries[fields[1]] = fields[2]
         print(f'{operation} exit code: {result.returncode}', flush=True)
         return result.returncode, text.strip(), summaries
@@ -1234,9 +1258,11 @@ class Workflow:
             self.sync_intent(False)
         self.post_sync_verified = True
 
-    def scrub(self, *, allow_skip: bool = False) -> dict | None:
+    def scrub(self, *, allow_skip: bool = False, new_only: bool = False) -> dict | None:
         """Return a validated change report only when the coordinator permits deferral."""
         self.scrub_failure = None
+        self.scrub_mb = None
+        self.scrub_before = None
         self.writer_lock()
         self.require_no_integrity_hold()
         # Only the same continuously locked in-process sync may supply status.
@@ -1258,8 +1284,12 @@ class Workflow:
             return report
         require(report['state'] == 'equal', 'Cannot scrub: file changes or unsynchronized parity')
         self.preflight()
-        code, _text, summary = self.call('scrub', '-p', str(self.config['scrub_percent']),
-                                         '-o', str(self.config['scrub_older_than_days']), 'scrub')
+        # Capture the actual attempt's baseline, including after a restart or retry.
+        self.scrub_before = (self.status_text, self.status_summary)
+        # SnapRAID accepts an age cutoff only with a numeric plan.
+        plan = ('-p', 'new') if new_only else (
+            '-p', str(self.config['scrub_percent']), '-o', str(self.config['scrub_older_than_days']))
+        code, _text, summary = self.call('scrub', *plan, 'scrub')
         counts = scrub_error_counts(summary)
         if code != 0 or summary.get('exit') != 'ok' or any(counts.values()):
             self.scrub_failure = {'errors': counts}

@@ -127,20 +127,29 @@ Failure paths discard the earlier cache so failure alerts collect fresh status.
 At most one scrub runs in a daily session, following successful sync with fresh
 remote stop/NFS-flush acknowledgement. The coordinator and installed
 `/usr/local/sbin/snapraid-guarded-scrub` command use the same bundled engine.
-Runtime never edits scripts or overrides the registered scrub percentage/age/safety
-settings. Master setup installs all three scripts, preserving recognized legacy
-policy in private registration; see [guarded workflow](guarded-snapraid.md). With
-an 8% plan and a 10-day age cutoff, recently synced data may not be eligible;
-catch-up has no guaranteed completion date. Sonarr/Radarr remain stopped through
-planned work and health checks, including overruns. The percentage can also rise
-when new data is synced.
+The session start date determines which scrub runs, even on a retry or overrun.
+
+- Monday keeps the registered oldest-first rotation (normally `-p 8 -o 10`),
+  including when catch-up is active. Standalone scrubs keep that plan too.
+- On other days, the bundled coordinator runs an extra scrub with
+  [SnapRAID's `-p new` plan](https://www.snapraid.it/manual). It checks all
+  positions still awaiting verification since sync, without an age cutoff.
+  A large backlog can extend the first maintenance window. A new sync can
+  add more positions on the following day.
+
+The [guarded workflow](guarded-snapraid.md) keeps the same locks, safety checks
+and repair rules for both plans. Enrolled apps stay stopped through all planned
+work and health checks. No registration edits are needed. Legacy external scripts
+keep their existing behavior until migrated by master setup.
 
 After a successful scrub, its verified post-job status records progress and can
 end catch-up. The coordinator reuses that same reading during the invocation;
 restart recovery collects a fresh reading instead of trusting an old cache.
-Three consecutive successful scrubs with reliable before/after readings but no
-percentage decrease warn once per incident; actual percentage improvement resets
-it. Catch-up stays active until the stop threshold is met. Missing post-scrub
+Three consecutive successful scrubs with reliable readings and no measurable
+backlog decrease warn once per incident. A decrease in exact position counts
+resets the warning even if the whole percentage stays flat. Without comparable
+counts, the coordinator uses the whole percentage. Catch-up stays active until
+the stop threshold is met. Missing post-scrub
 coverage breaks the no-progress streak without certifying completion. These
 warnings never bypass scripts, weaken checks or authorize automatic job retries.
 Pushover reports catch-up start, progress and return to weekly in normal
@@ -238,7 +247,17 @@ Sync-only sessions send two alerts: sync starting after confirmed app shutdown,
 then sync complete after the Docker host confirms restoration. Sessions with a
 weekly or catch-up scrub send a start alert, a transition alert while the apps
 stay stopped for the pre-scrub check, and a final outcome after confirmed
-restoration. A cancelled scrub reports the post-sync counts. Completion/transition messages
+restoration. A cancelled scrub reports the post-sync counts.
+
+Bundled scrub completion reports the MB accessed by SnapRAID separately from
+newly verified positions. The latter is the decrease in unscrubbed positions
+between the same attempt's healthy pre- and post-scrub reports. Alerts show
+both counts and percentages to two decimals when the array size agrees and
+the counts match SnapRAID's rounded status. Missing or inconsistent counts
+fall back to whole percentages when available. Missing transfer totals are
+omitted. Reporting never authorizes work or replaces the scheduling thresholds.
+
+Completion/transition messages
 include a bounded SnapRAID status summary without the scrub-age chart, starting
 at “The oldest block was scrubbed…” when available. Partial/error reports retain
 available diagnostics. Notification bodies omit the redundant date/time header;

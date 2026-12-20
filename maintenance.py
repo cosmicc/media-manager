@@ -171,6 +171,48 @@ class SnapraidStatus:
                 values.append(0)
         return values[0] if len(values) == 1 and 0 <= values[0] <= 100 else None
 
+    def scrub_counts(self, summary: dict[str, str]) -> tuple[int, int] | None:
+        """Accept exact position counts only when they agree with healthy status."""
+        raw = summary.get("has_unscrubbed", "")
+        size = summary.get("parity_block_count", "")
+        if (not isinstance(raw, str) or not isinstance(size, str)
+                or not re.fullmatch(r"[0-9]{1,15}", raw) or not re.fullmatch(r"[1-9][0-9]{0,14}", size)):
+            return None
+        count, total = int(raw), int(size)
+        # The integer status display rounds up to the next whole percent.
+        if count > total or (100 * count + total - 1) // total != self.unscrubbed_percent():
+            return None
+        return count, total
+
+
+def scrub_progress(workflow, after: SnapraidStatus) -> dict[str, int]:
+    """Measure the completed attempt from its locked status pair and console."""
+    progress = {}
+    if workflow.scrub_mb is not None:
+        progress["accessed_mb"] = workflow.scrub_mb
+    if workflow.scrub_before:
+        text, summary = workflow.scrub_before
+        start = SnapraidStatus(text or "", complete=True).scrub_counts(summary)
+        end = after.scrub_counts(workflow.status_summary)
+        if start and end and start[1] == end[1]:
+            progress.update(before=start[0], after=end[0], total=end[1])
+    return progress
+
+
+def scrub_progress_message(progress: dict[str, int]) -> str:
+    """Show the amount read separately from the change in outstanding positions."""
+    lines = []
+    if "accessed_mb" in progress:
+        lines.append(f"Scrub accessed {progress['accessed_mb']:,} MB.")
+    if "after" in progress:
+        before, after, total = progress["before"], progress["after"], progress["total"]
+        lines.append(f"Unscrubbed: {before:,} ({100 * before / total:.2f}%) -> {after:,} ({100 * after / total:.2f}%).")
+        if before >= after:
+            lines.append(f"Newly verified: {before - after:,} positions.")
+        else:
+            lines.append(f"Backlog increased by {after - before:,} positions.")
+    return "\n".join(lines)
+
 
 def read_snapraid_status(config_path: str = "", timeout_seconds: int = 120) -> SnapraidStatus:
     """Collect bounded evidence, distinguishing process success from partial output."""
@@ -1432,10 +1474,14 @@ class RemoteCoordinator(Coordinator):
         else:
             kind = "Daily catch-up" if self.state.get("scrub_reason") == "catchup" else "Weekly"
             bundled = getattr(self, "_guarded_workflow", None) is not None
+            plan = ""
+            if bundled:
+                plan = ("Only data awaiting verification since sync. " if self.new_only_scrub()
+                        else "Using the registered percentage and age limit. ")
             title = "SnapRAID sync complete; checking for changes" if bundled else "SnapRAID sync complete; scrub starting"
             action = "scrub checks are starting" if bundled else "scrub is starting"
             self.notify("scrub_start", title,
-                        f"Sync completed successfully. {kind} {action}. "
+                        f"Sync completed successfully. {kind} {action}. {plan}"
                         "Sonarr and Radarr remain stopped.\n" + self.state.get("scrub_policy_detail", "")
                         + self.completion_times("sync"), status=True)
 
@@ -1470,9 +1516,8 @@ class RemoteCoordinator(Coordinator):
                         "Check OMV SnapRAID status and its configured deadline.")
         if self.state.get("scrub_stalled_notice"):
             self.notify("scrub_stalled", "SnapRAID catch-up needs attention",
-                        "Three successful scrubs made no percentage decrease. Daily catch-up remains "
-                        "active. Check the guarded scrub's 8% plan and 10-day age cutoff, new data, "
-                        "and OMV logs. Safety checks remain in effect.")
+                        "Three successful scrubs showed no measurable backlog decrease. "
+                        "Daily catch-up remains active. Check the scrub plan and OMV logs.")
 
     def coverage(self, job: str | None = None) -> int | None:
         """Reuse this invocation's verified post-job status; restarts read fresh."""
@@ -1515,6 +1560,10 @@ class RemoteCoordinator(Coordinator):
             return f"Catch-up complete: {percent}% unscrubbed; returning to weekly Monday scrubs."
         return f"{percent}% unscrubbed; " + ("daily catch-up continues." if policy["active"] else "weekly Monday scrubs.")
 
+    def new_only_scrub(self) -> bool:
+        """Only extra scrubs in newly prepared sessions can change the registered plan."""
+        return self.state.get("scrub_reason") == "catchup" and self.state.get("catchup_plan") == "new"
+
     def plan_scrub(self) -> None:
         """Freeze a new session's extra scrub once, following a successful sync."""
         if not self.state.get("scrub_policy_pending"):
@@ -1523,8 +1572,9 @@ class RemoteCoordinator(Coordinator):
         if percent is not None:
             self.state["scrub_before_percent"] = percent
             self.state["scrub_policy_detail"] = self.update_scrub_mode(percent)
-            if self.state["scrub_policy"]["active"]:
-                self.state["jobs"].setdefault("scrub", "pending")
+            # Monday already owns its weekly scrub, even after an overrun.
+            if self.state["scrub_policy"]["active"] and "scrub" not in self.state["jobs"]:
+                self.state["jobs"]["scrub"] = "pending"
                 self.state["scrub_reason"] = "catchup"
         else:
             self.state["scrub_policy_detail"] = "Coverage unavailable; saved catch-up mode unchanged."
@@ -1545,19 +1595,26 @@ class RemoteCoordinator(Coordinator):
         if percent is not None:
             before = self.state.get("scrub_before_percent")
             detail = self.update_scrub_mode(percent)
-            if before is not None and percent < before:
+            progress = self.state.get("scrub_progress", {})
+            improved = (progress["after"] < progress["before"] if "after" in progress
+                        else before is not None and percent < before)
+            if improved:
                 policy.update(stalled_runs=0, stalled_alerted=False)
             elif before is not None and policy["active"]:
                 policy["stalled_runs"] = policy.get("stalled_runs", 0) + 1
                 if policy["stalled_runs"] >= 3 and not policy.get("stalled_alerted", False):
                     self.state["scrub_stalled_notice"] = True
                     policy["stalled_alerted"] = True
-                    LOG.warning("Daily scrub catch-up made no percentage decrease for three successful runs")
-            prefix = f"Scrub coverage: {before}% -> {percent}% unscrubbed. " if before is not None else ""
-            self.state["scrub_policy_detail"] = prefix + detail
+                    LOG.warning("Daily scrub catch-up made no measurable progress for three successful runs")
+            if "after" not in progress and before is not None:
+                detail = f"Scrub coverage: {before}% -> {percent}% unscrubbed. " + detail
+            self.state["scrub_policy_detail"] = detail
         else:
             policy["stalled_runs"] = 0
             self.state["scrub_policy_detail"] = "Post-scrub coverage unavailable; saved catch-up mode unchanged."
+        measured = scrub_progress_message(self.state.get("scrub_progress", {}))
+        if measured:
+            self.state["scrub_policy_detail"] = measured + "\n" + self.state["scrub_policy_detail"]
         self.state["scrub_result_pending"] = False
         self.save()
 
@@ -1818,6 +1875,7 @@ class RemoteCoordinator(Coordinator):
                       "session": uuid.uuid4().hex, "containers": {}, "jobs": {"sync": "pending"},
                       "detail": "Waiting for Docker-host stop confirmation",
                       "scrub_policy": policy, "scrub_policy_pending": True,
+                      "catchup_plan": "new",
                       "scrub_thresholds": dict(self.scrub_thresholds),
                       "array_checks_v1": True, "smart_check_pending": True,
                       "diff_max_changed_percent": self.diff_percent,
@@ -2035,7 +2093,8 @@ class RemoteCoordinator(Coordinator):
         try:
             if job == "scrub":
                 report = workflow.scrub(allow_skip=self.state["jobs"].get("sync") == "complete"
-                                        and self.state.get("array_checks_v1") is True)
+                                        and self.state.get("array_checks_v1") is True,
+                                        new_only=self.new_only_scrub())
                 if report is not None:
                     if not valid_scrub_deferral(self.state, report):
                         raise MaintenanceError("Post-sync change report failed validation")
@@ -2051,6 +2110,8 @@ class RemoteCoordinator(Coordinator):
         if not hasattr(self, "_guarded_observations"):
             self._guarded_observations = {}
         self.status_snapshot = SnapraidStatus(workflow.status_text or "", complete=True)
+        if job == "scrub":
+            self.state["scrub_progress"] = scrub_progress(workflow, self.status_snapshot)
         self._guarded_observations[job] = self.status_snapshot
         self.observe_integrity_repair(workflow)
         observed_at = time.time()

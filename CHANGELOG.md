@@ -3,6 +3,23 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.5 - 12.20.2026
+
+### Added
+
+- Show the data accessed, exact backlog before and after scrub, and newly
+  verified positions in Pushover when SnapRAID supplies those measurements.
+
+### Changed
+
+- Use `-p new` for extra catch-up scrubs. Keep the registered percentage and
+  age for Monday and standalone scrubs. Existing sessions retain their plans.
+
+### Fixed
+
+- Keep Monday's weekly scrub designation during catch-up. Count small verified
+  reductions as progress even when the whole percentage stays unchanged.
+
 ## 5.4 - 12.14.2026
 
 ### Added

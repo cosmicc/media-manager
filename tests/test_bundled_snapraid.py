@@ -120,7 +120,13 @@ if operation=='status':
   summary={'has_unsynced':'0','has_rehash':'0','has_bad':f'{marked}:0:{marked-1}'}
  else:
   print('No sync is in progress.')
-  print('The '+('5' if any(row['operation']=='scrub' for row in previous) else '40')+'% of the array is not scrubbed.')
+  percent='5' if initial_scrub else '40'
+  if os.environ.get('FIXTURE_PROGRESS'):
+   percent='14' if os.environ['FIXTURE_PROGRESS']=='weekly' else ('0' if initial_scrub else '40')
+   summary['parity_block_count']='1000000'
+   summary['has_unscrubbed']=('136800' if initial_scrub else '138000') if percent=='14' else str(int(percent)*10000)
+   if os.environ['FIXTURE_PROGRESS']=='duplicate': events.append('summary:has_unscrubbed:999')
+  print('The '+percent+'% of the array is not scrubbed.')
   print('No error detected.')
   if repair_case: summary={'has_bad':'0:0:0','has_unsynced':'0','has_rehash':'0'}
 elif operation=='diff':
@@ -166,6 +172,8 @@ elif repair_case and operation in ('scrub','check','fix'):
    summary={'error':count,'error_recovered':0 if failed else count,'error_unrecoverable':0,
             'exit':'error' if failed else 'recovered'}
    code=int(failed)
+if operation=='scrub' and os.environ.get('FIXTURE_PROGRESS'):
+ print('private-fixture.bin\\r99% done\\r100% completed, 2558960 MB accessed in 3:21    ')
 detail.write_text(''.join(line+'\\n' for line in events) +
                   ''.join('summary:'+key+':'+str(value)+'\\n' for key,value in summary.items()))
 raise SystemExit(code)
@@ -614,6 +622,77 @@ class CoordinatorWorkflowTests(WorkflowFixture):
         self.assertEqual(self.controller.state['scrub_policy']['last_percent'], 5)
         self.assertIsNone(self.controller._guarded_workflow)
         self.assertEqual(self.controller._guarded_observations, {})
+        self.assertEqual(self.calls()[-2]['args'][4:], ['-p', 'new', 'scrub'])
+        self.assertIn('40% -> 5%', self.controller.state['scrub_policy_detail'])
+
+    def test_monday_preserves_registered_plan_and_reports_sub_percent_progress(self):
+        self.config.update(scrub_percent=7, scrub_older_than_days=12)
+        self.controller.tick(datetime(2026, 12, 14, 2, 0, tzinfo=maintenance.ZONE))
+        self.controller.state['scrub_policy'].update(active=True, stalled_runs=2)
+        self.controller.save()
+        with patch.dict(os.environ, FIXTURE_PROGRESS='weekly'):
+            self.controller.tick(datetime(2026, 12, 14, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.operations().count('scrub'), 1)
+        self.assertEqual(self.calls()[-2]['args'][4:], ['-p', '7', '-o', '12', 'scrub'])
+        state = self.controller.state
+        self.assertTrue(state['scrub_policy']['active'])
+        self.assertEqual(state['scrub_policy']['stalled_runs'], 0)
+        self.assertNotIn('scrub_stalled_notice', state)
+        message = next(c.args[2] for c in self.controller.notify.call_args_list if c.args[0] == 'complete')
+        self.assertIn('weekly scrub', message)
+        self.assertIn('138,000 (13.80%) -> 136,800 (13.68%)', message)
+        self.assertIn('Newly verified: 1,200 positions', message)
+        self.assertIn('2,558,960 MB', message)
+        self.assertNotIn('private-fixture', message)
+
+    def test_extra_scrub_uses_new_only_and_delivers_measured_progress(self):
+        del self.controller.notify  # Exercise budgeting and deduplication with simulated delivery.
+        self.controller.notification_keys = ('a' * 30, 'b' * 30)
+        with patch.dict(os.environ, FIXTURE_PROGRESS='catchup'), patch('maintenance.send_pushover') as send:
+            self.controller.tick(datetime(2026, 12, 15, 2, 1, tzinfo=maintenance.ZONE))
+        messages = [call.args[3] for call in send.call_args_list]
+        self.assertIn('Only data awaiting verification', messages[1])
+        self.assertIn('catch-up scrub', messages[2])
+        self.assertIn('Newly verified: 400,000 positions', messages[2])
+        self.assertIn('400,000 (40.00%) -> 0 (0.00%)', messages[2])
+        self.assertIn('returning to weekly', messages[2])
+        self.assertTrue(all(len(message) <= 1024 for message in messages))
+        self.assertEqual(self.calls()[-2]['args'][4:], ['-p', 'new', 'scrub'])
+
+    def test_duplicate_optional_counts_fall_back_without_blocking(self):
+        with patch.dict(os.environ, FIXTURE_PROGRESS='duplicate'):
+            self.controller.tick(datetime(2026, 12, 15, 2, 1, tzinfo=maintenance.ZONE))
+        detail = self.controller.state['scrub_policy_detail']
+        self.assertIn('40% -> 0%', detail)
+        self.assertNotIn('Newly verified', detail)
+        self.assertFalse(self.controller.state['active'])
+
+    def test_old_session_retains_numeric_scrub_after_upgrade(self):
+        self.controller.tick(datetime(2026, 12, 15, 2, 0, tzinfo=maintenance.ZONE))
+        self.controller.state.pop('catchup_plan')
+        self.controller.save()
+        self.controller.tick(datetime(2026, 12, 15, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.calls()[-2]['args'][4:], ['-p', '8', '-o', '10', 'scrub'])
+
+    def test_sunday_extra_scrub_resumes_on_monday_with_fresh_baseline(self):
+        original = self.controller.run_job
+
+        def interrupt(job):
+            if job == 'scrub':
+                raise maintenance.MaintenanceError('interrupted before scrub')
+            original(job)
+
+        with patch.object(self.controller, 'run_job', side_effect=interrupt), self.assertRaises(maintenance.MaintenanceError):
+            self.controller.tick(datetime(2026, 12, 13, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.controller.state['jobs'], {'sync': 'complete', 'scrub': 'pending'})
+        self.controller = maintenance.RemoteCoordinator(self.controller.directory, self.controller.connection)
+        for method in ('remote', 'notify', 'publish_array', 'publish_backup', 'ensure_smart_health', 'notify_smart_report'):
+            setattr(self.controller, method, Mock())
+        with patch.dict(os.environ, FIXTURE_PROGRESS='catchup'):
+            self.controller.tick(datetime(2026, 12, 14, 2, 1, tzinfo=maintenance.ZONE))
+        self.assertEqual(self.operations(), ['status', 'diff', 'sync', 'status', 'status', 'diff', 'scrub', 'status'])
+        self.assertEqual(self.calls()[-2]['args'][4:], ['-p', 'new', 'scrub'])
+        self.assertEqual(self.controller.state['scrub_progress']['before'], 400000)
 
     def changed_tick(self, **counts):
         """Make only the second diff dirty, after a successful scheduled sync."""

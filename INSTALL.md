@@ -58,7 +58,9 @@ The installer verifies restricted access, disables the two direct guarded-script
 jobs, and enables one coordinated OMV job. Sonarr/Radarr stop at 2am Eastern
 (with daylight saving time). Daily sync starts at 2:01am, followed by weekly
 Monday scrub. Automatic catch-up adds daily scrubs above 20% unscrubbed and
-returns to weekly at 5% or less. With the v5.1 bundled helpers, ordinary
+returns to weekly at 5% or less. After the normal two-host upgrade, extra scrubs
+use `-p new` and may take longer on the first large backlog. Monday keeps the
+registered rotation. Existing sessions keep their saved plan. Ordinary
 [changes after sync](docs/maintenance.md#files-changed-after-sync) within limits
 cancel only that scrub. Scheduled USB work and restoration keep their safety checks.
 This is automatic after the normal two-host upgrade. No configuration or cron

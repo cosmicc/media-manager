@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.4** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
@@ -46,16 +46,17 @@ grace interval has elapsed (15 minutes by default).
 - Color-coded live logs and a Docker healthcheck show ongoing polling activity.
 - Optional [OMV/SnapRAID maintenance](docs/maintenance.md) stops Sonarr/Radarr and auto-detected Lidarr
   for daily 02:01 Eastern sync and weekly Monday scrub. Above 20% unscrubbed,
-  automatic catch-up adds daily scrubs until the backlog reaches 5% or less.
+  automatic catch-up adds scrubs on other days until the backlog reaches 5% or less.
+  These check only data awaiting verification since sync. Monday keeps its regular rotation.
   If files change after sync within the [safety limits](docs/maintenance.md#files-changed-after-sync),
   OMV cancels that scrub, finishes scheduled USB work and restores the apps after health checks.
   The next scheduled sync handles those changes. Other failures still hold maintenance. Media Manager
   waits another 60 seconds before resuming download checks and file processing. No manual
-  schedule switching is needed; existing scrub limits remain in effect.
+  schedule switching is needed.
   OMV can be a separate NFS server: restricted SSH coordinates the Docker host.
   qBittorrent continues downloading; Docker control stays on that host.
   Optional Pushover alerts cover sync/scrub starts, completion and failures,
-  including SnapRAID status summaries without charts and elapsed job times.
+  including job times, data accessed and newly verified positions when available.
   Failure alerts show job errors, app state and recovery instructions.
   Independent OMV checks every 60 seconds alert on inaccessible array drives and
   recovery, including while scheduled sync/scrub is paused.
