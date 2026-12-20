@@ -2,10 +2,10 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.5** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
-Sonarr/Radarr APIs. It screens selected filenames for dangerous extensions,
+Sonarr/Radarr APIs. It screens all filenames for `.exe` and selected files for other dangerous extensions,
 checks completed videos with ffprobe, and cleans up tracked download files
 after Arr confirms that every selected video was imported and the import
 grace interval has elapsed (15 minutes by default).
@@ -20,8 +20,10 @@ grace interval has elapsed (15 minutes by default).
   playback checks. Library changes and repairs still require exclusive access.
   OMV upgrades pause inventory and request an immediate restart after success.
   See the [first upgrade from 5.2 or 5.3](INSTALL.md#upgrade-during-a-library-scan).
-- Bad releases are stopped and blocklisted through their owning Arr instance
-  before qBittorrent is asked to delete their tracked data.
+- Any `.exe` in a movie or TV torrent disqualifies the release, even if skipped
+  or bundled with a playable video. Video size alone never disqualifies a release.
+  Guard stops bad releases, requests blocklisting and replacement from the owning
+  Arr instance, then asks qBittorrent to delete the tracked data.
 - Seeding follows completed-torrent cleanup: confirmed Arr import and ordinary
   import grace, with no extra seeding retention.
 - Successful imports are never blocklisted. Pending deletion attempts recheck

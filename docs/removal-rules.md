@@ -27,6 +27,22 @@ Operator setup is in [INSTALL.md](../INSTALL_SUPPLEMENT.md#stalled-download-time
    unless save is present. Use the higher of API progress and completed/total
    bytes; missing/invalid completion/size/byte/progress facts retain data.
 
+## Executable rejection (v5.6)
+
+For each eligible movie or TV torrent, inspect the full qBittorrent file list
+on every poll. A final `.exe` suffix, ignoring case and an optional `.!qB`,
+disqualifies the release even when the file is skipped or absent on disk.
+This check precedes age, prior metadata acceptance, timeouts and video checks.
+Older incomplete torrents therefore receive file-list requests too. A directory
+named `extras.exe`, a title or a small video alone cannot trigger this rule.
+
+Keep the ordinary rejection journal and refresh evidence before stopping,
+blocklisting with replacement enabled and requesting deletion. Preserve
+filesystem holds, save tags, dry runs, ambiguous ownership and the matching
+Arr queue requirement. Never convert a pending imported cleanup into a
+blocklist operation. Recheck classification before imported deletion and
+retain changed payloads for review. No database or configuration changes.
+
 ## Conditions and independent observations
 
 Timeouts require unambiguous Arr ownership and an explicit `movies` or `tv` tag.

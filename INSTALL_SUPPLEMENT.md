@@ -24,7 +24,7 @@ media-manager is a background service that examines new and completed movie/TV t
 
 ## What it does
 
-1. **On metadata arrival:** Inspect every selected file in fresh torrents. Reject dangerous extensions (`.exe`, `.scr`, `.bat`, `.ps1`, `.js`, `.lnk`, etc.), even when another file looks like a video; reject releases that lack a video file (configurable). A rejected torrent is stopped, its release is blocklisted using the matching Arr queue item, then qBittorrent is instructed to **delete the torrent and all qBittorrent-tracked payloads** with `deleteFiles=true`.
+1. **On metadata arrival and subsequent polls:** Check every filename in eligible movie and TV torrents for `.exe`, including files marked “Do not download” (priority zero). This includes older incomplete downloads and playable videos of any size. A video under 1 GB alone is allowed. For fresh torrents, screen selected files for other dangerous extensions (`.scr`, `.bat`, `.ps1`, `.js`, `.lnk`, etc.) and optionally reject releases with no selected video. Guard stops bad releases, requests blocklisting and replacement through the matching Arr queue entry, then asks qBittorrent to **delete the torrent and its tracked data** with `deleteFiles=true`.
 2. **When complete:** Reinspect eligible movie/TV torrents **regardless of their initial age**. Validate downloaded videos using `ffprobe` against the actual media files via a read-only Docker bind mount. Invalid videos are handled as bad releases (stop, blocklist, remove and delete torrent data). Valid releases are left alone until Arr confirms import.
 3. **After successful Arr import + 15 minutes:** Require a matching Sonarr/Radarr `downloadFolderImported` history event for the **same infohash**, dated after this torrent was added and at least 15 minutes ago by default. For multi-video downloads, require a matching import record for every selected video file. Then instruct qBittorrent to delete the torrent and its tracked downloaded files (but **never** blocklist a successful release).
 4. **Audit every decision:** Timestamped accepted/rejected/cleanup messages, warnings and errors go to both Docker logs and `/state/torrent-guard.log` with rotation. A SQLite journal survives restarts and retries unfinished deletes.
@@ -247,7 +247,7 @@ Guard retains failed operations and retries from its existing journal.
 | `COMPLETED_SETTLE_SECONDS` | `60` | Allow completed files to settle before checking video streams |
 | `DRY_RUN` | `true` | Log what would be done, without changing any torrents |
 | `POLL_SECONDS` | `5` | qBittorrent scan interval (min 2 s) |
-| `MAX_AGE_HOURS` | `24` | New torrent early filename inspection age (completed downloads are always eligible) |
+| `MAX_AGE_HOURS` | `24` | Early selected-file inspection window. EXE screening and completed-download checks ignore this limit. |
 | `REJECT_NO_VIDEO` | `true` | Reject a selected file list without recognized video extensions |
 | `IMPORT_GRACE_MINUTES` | `15` | Minimum age **of confirmed Arr import**, never just torrent completion; minimum allowed 10 |
 | `IMPORT_CHECK_SECONDS` | `60` | Arr history poll interval while completed valid downloads are present |

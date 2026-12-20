@@ -31,7 +31,7 @@ from deletion import FileVerifier, metadata_manifest, validate_metadata_manifest
 
 LOG = logging.getLogger("media-manager")
 DISPLAY_TIMEZONE = ZoneInfo("America/New_York")
-VERSION = "5.5"
+VERSION = "5.6"
 METADATA_TIMEOUT_SECONDS = 600
 STALL_TIMEOUTS = {"inactive": 3 * 3600, "unconnected": 30 * 86400}
 SEEDLESS_BANDS = ((0.15, 3 * 3600), (0.50, 3 * 86400), (0.80, 7 * 86400))
@@ -367,8 +367,26 @@ def video_files(files: list[dict]) -> list[dict]:
     return [f for f in selected_files(files) if effective_extension(str(f.get("name", ""))) in DEFAULT_VIDEO]
 
 
+def executable_rejection(files: list[dict]) -> str | None:
+    """Check all qBittorrent file names, including priority-zero entries."""
+    executable = None
+    for file in files:
+        if not isinstance(file, dict) or not isinstance(file.get("name"), str) or not file["name"]:
+            raise ValueError("Incomplete qBittorrent file metadata")
+        # A skipped installer is evidence about the release even if qBittorrent
+        # never writes it. Match the final suffix, not a directory or title.
+        if executable is None and normalized_name(file["name"]).casefold().endswith(".exe"):
+            executable = file["name"]
+    return "risky executable/script/shortcut: " + executable if executable else None
+
+
 def classify(files: list[dict], *, reject_no_video: bool = True) -> str | None:
-    """Empty file list means torrent metadata pending; ignore unchecked files."""
+    """Apply the release-wide EXE rule before selected-file rules, including retries."""
+    return executable_rejection(files) or selected_rejection(files, reject_no_video=reject_no_video)
+
+
+def selected_rejection(files: list[dict], *, reject_no_video: bool) -> str | None:
+    """Other risky extensions and video eligibility depend on the selected payload."""
     if not files:
         return None
     active = selected_files(files)
@@ -515,8 +533,8 @@ def removal_reference() -> dict:
          "action": f"Reject after {duration_text(STALL_TIMEOUTS['unconnected'])} of observed zero active seeders. Reset when one connects; torrent age alone is insufficient."},
         {"condition": "Downloading metadata with explicit zero payload and no file metadata",
          "action": f"Reject after more than {METADATA_TIMEOUT_SECONDS // 60} observed minutes unless total seeders are positive or save is present."},
-        {"condition": "Dangerous files, or no selected media when no-media rejection is enabled",
-         "action": "Reject when confirmed; retain files if access or evidence is inconclusive. Applies regardless of percentage."},
+        {"condition": "Any .exe file, even if skipped, other selected dangerous files, or no selected media when that check is enabled",
+         "action": "Reject and request a replacement. An .exe disqualifies the release regardless of video size, playback or torrent age. Retain if evidence or access is uncertain."},
         {"condition": "Completed or seeding; every selected video imported into Sonarr/Radarr",
          "action": "Remove with download files after the configured import grace (15 minutes by default). No replacement requested."},
         {"condition": "Orphan files and empty child directories in complete/incomplete TV/movie folders; orphan cleanup enabled",
@@ -954,10 +972,28 @@ class Guard:
             if not self._filesystem_ready(h, torrent, now):
                 continue
             name = str(torrent.get("name") or "<unnamed torrent>")
+            # An earlier acceptance, age cutoff or expired timer must not hide a
+            # newly reported EXE. Reuse this poll's listing for all other checks.
+            try:
+                files = self.qbit.files(h)
+                if not isinstance(files, list):
+                    raise ApiError("Unexpected qBittorrent file-list response")
+                reason = executable_rejection(files)
+                self.retirement_files[h] = (torrent, files)
+                if reason:
+                    self.log_context[h] = download_context(torrent, files)
+                    self.validator.check_filesystem(torrent, files)
+                    self._reject(h, app, name, reason, torrent)
+                    continue
+            except OSError as exc:
+                self._defer_filesystem(h, str(exc), now)
+                continue
+            except (ApiError, ValueError, sqlite3.Error) as exc:
+                LOG.error("Inspection failed [%s] %s: %s", app, self.log_context[h], exc)
+                continue
             wait = self.metadata_waits.get(h)
             if wait and now - wait[2] > METADATA_TIMEOUT_SECONDS:
                 try:
-                    files = self.qbit.files(h)
                     if files != [] or not zero_payload(torrent):
                         raise ValueError("metadata timeout has payload or inconclusive file metadata; preserving download")
                     self._reject(h, app, name, "metadata download exceeded 10 minutes of observed waiting", torrent, kind="metadata")
@@ -991,16 +1027,12 @@ class Guard:
                 need_import = complete and h in self.completed_passed
                 if not (need_metadata or need_complete or need_import):
                     continue
-                files = self.qbit.files(h)
-                if not isinstance(files, list):
-                    raise ApiError("Unexpected qBittorrent file-list response")
-                self.retirement_files[h] = (torrent, files)
                 if not files:
                     label = "metadata/queue; no payload downloaded" if is_unstarted_download(torrent) else "metadata"
                     LOG.debug("WAIT %s [%s] %s", label, app, self.log_context[h])
                     continue
                 self.log_context[h] = download_context(torrent, files)
-                reason = classify(files, reject_no_video=self.config.reject_no_video)
+                reason = selected_rejection(files, reject_no_video=self.config.reject_no_video)
                 if reason:
                     self.validator.check_filesystem(torrent, files)
                     self._reject(h, app, name, reason, torrent)
@@ -1710,13 +1742,19 @@ class Guard:
         LOG.info("CLEANED [%s] kind=%s %s torrent absent and all %d recorded file paths independently verified absent", app, kind, self.log_context.get(h), len(manifest["items"]))
         return True
 
-    def _assert_not_saved(self, h: str) -> None:
-        """Refresh save protection immediately before rejection stop/blocklist."""
+    def _refresh_rejection(self, h: str, original: dict | None, app: str, now: float) -> None:
+        """Recheck ownership, protection and current bad-release evidence before action."""
         live = self.qbit.torrents()
         self._inventory_hashes(live)
         torrent = next((row for row in live if row["hash"].lower() == h), None)
-        if torrent is None or save_tagged(torrent):
+        if original is None or torrent is None or save_tagged(torrent):
             raise ValueError("torrent absent or protected by save tag; removal prohibited")
+        if torrent_app(torrent, self.config) != app or torrent.get("added_on") != original.get("added_on"):
+            raise ValueError("torrent ownership or incarnation changed; preserving download")
+        files = self.qbit.files(h)
+        self.validator.check_filesystem(torrent, files)
+        if not self._rejection_ready(h, torrent, files, now):
+            raise ValueError("current payload is not verified as a bad release; preserving download")
 
     def _process_pending(self, by_hash: dict[str, dict], now: float):
         """Retry journal operations while keeping import and rejection paths separate."""
@@ -1774,7 +1812,7 @@ class Guard:
                     elif kind == "metadata":
                         self._stop_metadata(h, now)
                     else:
-                        self._assert_not_saved(h)
+                        self._refresh_rejection(h, torrent, app, now)
                         self.qbit.stop(h)
                     if app not in queue_cache:
                         queue_cache[app] = self.arr_clients[app].queue_by_hash()
@@ -1794,7 +1832,7 @@ class Guard:
                         elif kind == "metadata":
                             self._refresh_metadata(h, now)
                         else:
-                            self._assert_not_saved(h)
+                            self._refresh_rejection(h, torrent, app, now)
                         self.arr_clients[app].blocklist_and_remove(queue_id)
                     except ApiError as exc:
                         if exc.status != 404:
@@ -1817,7 +1855,7 @@ class Guard:
                     elif kind == "metadata":
                         self._stop_metadata(h, now)
                     elif kind == "reject":
-                        self._assert_not_saved(h)
+                        self._refresh_rejection(h, torrent, app, now)
                         self.qbit.stop(h)
                     self._request_deletion(h, torrent, now, metadata_only=kind == "metadata", kind=kind)
                     LOG.info("DELETE requested [%s] kind=%s %s deleteFiles=true", app, kind, self.log_context[h])

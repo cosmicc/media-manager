@@ -368,6 +368,8 @@ class HTTPTests(unittest.TestCase):
             self.assertIn("80%", rows[5]["condition"])
             self.assertIn("30 days", rows[7]["action"])
             self.assertIn("observed zero active", rows[7]["action"])
+            self.assertIn("Any .exe file, even if skipped", rows[9]["condition"])
+            self.assertIn("request a replacement", rows[9]["action"])
             collect.assert_not_called()
 
     def test_public_origin_configuration_is_exact_and_rejects_unsafe_urls(self):

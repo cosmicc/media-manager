@@ -59,6 +59,21 @@ class DeletionTests(unittest.TestCase):
         self.qbit.delete_with_data.assert_called_once_with("abc123")
         self.qbit.torrents.return_value = []
 
+    def test_skipped_exe_is_recorded_even_when_never_written_to_disk(self):
+        self.files.append({"name": "Extras/Installer.EXE", "size": 999, "priority": 0, "progress": 0})
+        self.arr.queue_by_hash.return_value = {"abc123": 42}
+        self.request()
+        self.arr.blocklist_and_remove.assert_called_once_with(42)
+        self.arr.imported_history.assert_not_called()
+        manifest, requested = self.guard.store.evidence("abc123")
+        self.assertEqual(requested, self.now)
+        self.assertEqual(manifest["files"], self.files)
+        self.assertEqual(self.guard.store.entries()[0][-1], "reject")
+        self.path.unlink()
+        self.sidecar.unlink()
+        self.guard.poll(now=self.now + 5)
+        self.assertFalse(self.guard.store.entries())
+
     def test_legacy_rejected_leftovers_without_bad_payload_are_retained(self):
         self.request()
         # Simulate old rejection evidence for readable ordinary video. The
