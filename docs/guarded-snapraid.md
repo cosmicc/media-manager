@@ -50,7 +50,11 @@ The helpers accept legacy `added` and `moved` fields, apply the 100-file removal
 limit regardless of the stored value, and use saved limits for updated, copied,
 restored and relocated files. Removed+updated must stay below 5% of existing
 protected files by default. See the [array safety policy](array-safety.md) for
-the percentage denominator and exclusions. Scrub uses 8% and blocks older than ten days. `/recordings/` and
+the percentage denominator and exclusions. Monday and standalone scrubs use
+the registered percentage and minimum age (defaults of 8% and ten days).
+Only extra [catch-up scrubs](maintenance.md#automatic-scrub-catch-up) use
+`-p new` without an age cutoff. Both plans pass through the same locked
+preflight, diff, integrity and verification checks. `/recordings/` and
 `/downloads/` remain required excludes. Configuration must match the exact saved
 topology and nonempty metadata, with at least 1 GiB free for private operation logs.
 The installer never rewrites the native SnapRAID configuration to satisfy checks.

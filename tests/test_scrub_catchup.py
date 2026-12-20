@@ -16,6 +16,18 @@ def report(percent: int, *, complete: bool = True) -> maintenance.SnapraidStatus
 class CoverageParsingTests(unittest.TestCase):
     """Partial, contradictory and unhealthy output cannot authorize extra work."""
 
+    def test_position_counts_require_consistent_complete_coverage(self):
+        summary = dict(has_unscrubbed='139', parity_block_count='1000')
+        self.assertEqual(report(14).scrub_counts(summary), (139, 1000))
+        for invalid in ('', '-1', '0', '141', '139.0', '1001', '9' * 100, None):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(report(14).scrub_counts(dict(summary, has_unscrubbed=invalid)))
+        self.assertIsNone(report(14, complete=False).scrub_counts(summary))
+        self.assertIsNone(report(14).scrub_counts(dict(summary, parity_block_count='0')))
+        changed = Mock(scrub_mb=345, scrub_before=(report(14).text, summary),
+                       status_summary=dict(has_unscrubbed='0', parity_block_count='999'))
+        self.assertEqual(maintenance.scrub_progress(changed, report(0)), {'accessed_mb': 345})
+
     def test_current_legacy_and_zero_coverage_formats(self):
         for percent in (0, 5, 20, 21, 84, 100):
             self.assertEqual(report(percent).unscrubbed_percent(), percent)

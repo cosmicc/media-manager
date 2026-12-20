@@ -242,7 +242,15 @@ operator clearance distinct. Test protocol bounds and desktop/mobile pagination.
   bounded status summaries. Catch-up thresholds are configurable start/stop
   integers (default 20/5); preserve hysteresis in OMV's existing journal. Warn
   once per unavailable-coverage incident and after three measured successful
-  scrubs without a percentage decrease, resetting the latter on progress.
+  scrubs without measurable progress. Prefer validated position counts to
+  whole percentages for this warning only. Keep threshold decisions on healthy
+  status percentages. Freeze the catch-up plan in new OMV sessions. Only
+  extra bundled scrubs use `-p new` without `-o`. Preserve registered Monday
+  and standalone plans, legacy sessions and targeted `-p bad` verification.
+  Measure accessed MB and newly verified positions separately from the same
+  guarded attempt. Keep optional telemetry out of authorization and the
+  restricted agent protocol. Test Monday overlap, retries and rounded progress
+  in the bundled, catch-up and Pushover suites.
   Do not treat a warning as permission to alter script limits or job holds.
   Scheduling works with Pushover disabled; reuse collected status in alerts,
   discarding earlier snapshots on failure so alerts collect fresh evidence.
