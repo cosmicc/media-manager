@@ -102,7 +102,8 @@ class UpgradeInstaller(Installer):
         """Validate the complete bundle before upgrading the sidecar, then entry point."""
         backup_definitions = ({'BackupError', 'atomic_json'}, {'HealthMonitor', 'parse_smart'}, {'Mirror', 'inventory'},
                               {'configuration', 'supervise'}, {'migrate', 'rollback'}, {'prepare', 'finish', 'probe'},
-                              {'capture_manifest', 'verify_manifest'}, {'ReadAdmission', 'maintenance_priority'})
+                              {'capture_manifest', 'verify_manifest'}, {'ReadAdmission', 'maintenance_priority'},
+                              {'retention_hold', 'refresh_idle'})
         bundle = tuple(('/usr/local/sbin/' + name + '.py', SOURCE.with_name(name + '.py'), 0o644, required)
                        for name, required in zip(BACKUP_MODULES + LIBRARY_MODULES, backup_definitions + (
                            {'catalog','provision'}, {'capture','playback'}, {'Arr','Index'},

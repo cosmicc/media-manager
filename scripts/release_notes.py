@@ -30,8 +30,8 @@ def extract_notes(changelog: str, version: str) -> str:
 def release_notes(root: Path) -> str:
     """Check version consistency before preparing publishable release text."""
     version = (root / "VERSION").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(r"\d+\.\d+", version):
-        raise ValueError("VERSION must contain a numeric major.minor version (for example, 0.4)")
+    if not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", version):
+        raise ValueError("VERSION must contain a numeric major.minor version with optional patch (for example, 5.7.0)")
     module = ast.parse((root / "guard.py").read_text(encoding="utf-8"))
     versions = [ast.literal_eval(node.value) for node in module.body
                 if isinstance(node, ast.Assign)

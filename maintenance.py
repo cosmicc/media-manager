@@ -1830,6 +1830,10 @@ class RemoteCoordinator(Coordinator):
     def prepare(self, now: datetime) -> None:
         """Persist OMV session before asking the Docker host to stop containers."""
         from maintenance_cancel import archive_session
+        from media_backup_retention import deny_cleanup
+
+        # The journal lock prevents idle publication after this durable denial.
+        deny_cleanup()
         archive_session(self)
         previous_cancellation = (self.state or {}).get('last_cancellation')
         cancel_resume_date = (self.state or {}).get('cancel_resume_date')
@@ -2837,7 +2841,12 @@ def main() -> int:
                     parser.error("retry requires --confirm-jobs-stopped after checking actual host processes")
                 coordinator.authorize_retry()
             else:
+                from media_backup_retention import deny_cleanup, refresh_idle
+
+                if coordinator.state and coordinator.state.get("active"):
+                    deny_cleanup()
                 coordinator.tick()
+                refresh_idle(args.state_dir, coordinator.state, APP_STARTUP_GRACE_SECONDS)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
             failure = (coordinator.state or {}).get('job_failure', {}) if (coordinator.state or {}).get('active') else {}
             cancelling = bool(coordinator.state and coordinator.state.get('cancellation'))

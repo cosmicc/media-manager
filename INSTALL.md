@@ -4,6 +4,10 @@ Run the installer on **both servers, media host first**. It installs or upgrades
 media-manager and its SnapRAID maintenance integration. Future upgrades use the
 same installer commands; existing settings, keys and journals are preserved.
 
+For Trip Tracker, pause automatic cleanup before upgrading. Then follow
+[backup retention enrollment](docs/backup-retention.md). No automatic export,
+enrollment, database migration or schedule change is required.
+
 Before starting: both hosts need Git, Python 3.10+ and root/sudo access.
 The media host needs Docker Compose, an existing SSH server, and the existing
 `sonarr` and `radarr` containers. OMV also needs Bash, util-linux (`findmnt`) and smartmontools (`smartctl`), working NFS mounts, `/usr/bin/snapraid` and an initialized SnapRAID array with

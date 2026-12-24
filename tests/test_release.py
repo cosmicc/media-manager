@@ -36,9 +36,9 @@ class ReleaseTests(unittest.TestCase):
         version = (root / "VERSION").read_text(encoding="utf-8").strip()
         self.assertTrue(release_notes(root).startswith(f"## {version} -"))
 
-    def test_new_three_part_versions_are_rejected(self):
+    def test_four_part_versions_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "VERSION").write_text("0.4.1\n", encoding="utf-8")
+            (root / "VERSION").write_text("0.4.1.2\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "major.minor version"):
                 release_notes(root)

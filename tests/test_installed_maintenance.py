@@ -28,6 +28,8 @@ INSTALLED_COMMAND = textwrap.dedent('''\
     sys.path.insert(0, str(entry.parent))
     assert not (entry.parent / 'maintenance.py').exists()
     import media_backup_common as common
+    import media_backup_retention as retention
+    assert Path(retention.__file__).parent == entry.parent
     import media_backup_control as control
     import media_backup_power as power
     for module in (common, control, power):

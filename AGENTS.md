@@ -16,6 +16,15 @@ Never remove state/volumes. Refuse ambiguous dual deployments. Preserve old log
 rendering and accept only exact owned legacy cron/adapter blocks for rebranding.
 Use the [release workflow](docs/releasing.md) for explicitly authorized releases.
 
+## Trip Tracker backup retention
+
+Read [the lock protocol](docs/backup-retention.md) before changing the tick,
+guarded workflow or enrollment. Keep idle publication under the canonical
+journal and shared native and array locks. Deny before preparation and
+resumption. Preserve the pinned guard, flock and POSIX exclusion and durable
+denial. Run `python3 -m unittest discover -s tests -p test_backup_retention.py`
+and the full suite. Local tests cannot certify cross-host lock propagation.
+
 ## Purpose and deployment
 
 media-manager is a long-running Python 3.12 daemon deployed via Docker Compose on a media-management host running qBittorrent, Sonarr and Radarr. Sonarr/Radarr select torrent releases; qBittorrent downloads them. The guard discovers fake releases with dangerous file extensions, confirms finished torrents contain actual video, asks the responsible Arr instance to blocklist bad releases, and removes bad downloads with qBittorrent's deleteFiles=true. Valid completed torrents should be removed with data only after Sonarr/Radarr has demonstrably imported every video file and the import grace interval has elapsed.
@@ -650,7 +659,7 @@ Treat docker compose config output as possibly containing secrets; sanitize befo
 - Run: python3 scripts/release_notes.py (validates version consistency and changelog structure without publishing).
 - Run: docker compose config using safe dummy .env values when appropriate; NEVER commit secrets.
 - Update README, INSTALL.md and .env.example as appropriate when operator-facing flags or behavior change. Document state migrations and safety impact.
-- For app releases, update guard.py VERSION, VERSION file, compose.yaml image tag and CHANGELOG.md together. New versions use only two parts (`0.4`, `0.5`, etc.). Changelog headings use `## X.Y - MM.DD.YYYY` without brackets and each version has Added, Changed and Fixed sections. Preserve historical version spellings such as `0.3.1`; do not add new third-level versions. The GitHub release workflow extracts only that version's changelog entry and triggers on VERSION changes to main; manual dispatch also requires main. Docs-only commits normally need no version bump.
+- For app releases, update guard.py VERSION, VERSION file, compose.yaml image tag and CHANGELOG.md together. New versions use three parts (`5.7.0`). Changelog headings use `## X.Y.Z - MM.DD.YYYY` without brackets and each version has Added, Changed and Fixed sections. Preserve historical version spellings such as `0.3.1`. The GitHub release workflow extracts only that version's changelog entry and triggers on VERSION changes to main; manual dispatch also requires main. Docs-only commits normally need no version bump.
 - API tests use mocks; deletion tests also use actual temporary files and SQLite. Never claim they verify live qBittorrent/Radarr/Sonarr behavior or production data deletion. Review a dry run and disposable-download test on the actual media server after a destructive-flow change.
 
 ## Non-goals and immutable safety rules
