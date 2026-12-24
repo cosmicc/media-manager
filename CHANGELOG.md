@@ -3,6 +3,26 @@
 Release dates use MM.DD.YYYY. Historical entries were migrated from the release
 notes recorded in Git. Versions through 0.7 were prepared on 10.20.2026.
 
+## 5.7.0 - 12.23.2026
+
+### Added
+
+- Optional OMV coordination for Trip Tracker 1.6.0 automatic backup cleanup.
+  See [setup and lock verification](https://github.com/cosmicc/media-manager/blob/v5.7.0/docs/backup-retention.md).
+  Keep Trip Tracker cleanup paused until enrolled and tested.
+
+### Changed
+
+- The OMV tick publishes short-lived idle approval after health and journal checks.
+  Maintenance revokes approval before starting and guarded SnapRAID holds exclusion
+  through the operation. Existing installations remain opted out.
+- New releases use three numeric components. Historical versions remain valid.
+
+### Fixed
+
+- With coordination enabled, an overlapping backup cleanup must finish before
+  guarded work starts. Interrupted work leaves deletion blocked until revalidated.
+
 ## 5.6 - 12.20.2026
 
 ### Added

@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/cosmicc/media-manager/actions/workflows/test.yml/badge.svg)](https://github.com/cosmicc/media-manager/actions/workflows/test.yml)
 
-**v5.6** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
+**v5.7.0** · Python 3.12 · Docker Compose · qBittorrent + Sonarr/Radarr
 
 media-manager monitors movie and TV downloads through qBittorrent and the
 Sonarr/Radarr APIs. It screens all filenames for `.exe` and selected files for other dangerous extensions,
@@ -10,6 +10,9 @@ checks completed videos with ffprobe, and cleans up tracked download files
 after Arr confirms that every selected video was imported and the import
 grace interval has elapsed (15 minutes by default).
 
+- Optional [Trip Tracker backup coordination](docs/backup-retention.md) keeps
+  backups running while preventing automatic pruning during maintenance.
+  Requires Trip Tracker 1.6.0 and verified shared locks. Disabled by default.
 - Optional [library management](docs/library.md) catalogs movies and TV shows
   in your central PostgreSQL database. Review the inventory first. Once enabled,
   Sunday scans keep managed copies, editions and subtitles, quarantine duplicates
@@ -225,7 +228,7 @@ python3 scripts/release_notes.py
 Tests use mocked services and ffprobe. Review a dry run on the actual media
 server before enabling deletion. Release preparation validates matching versions
 in `VERSION`, `guard.py`, `compose.yaml`, and `CHANGELOG.md`. New versions use
-two parts (`0.4`, `0.5`, etc.); historical release numbers are preserved. Publishing a version
+three parts (`5.7.0`, etc.); historical release numbers are preserved. Publishing a version
 change on `main` triggers the GitHub release workflow.
 
 For archive requests rejected with an origin error, preserve the browser's Host

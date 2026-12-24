@@ -1,7 +1,7 @@
 # Release workflow
 
 Read `AGENTS.md` first. Publish only when the user explicitly authorizes it.
-The repository is `cosmicc/media-manager`; use two-part versions such as `3.0`.
+The repository is `cosmicc/media-manager`; use three-part versions such as `5.7.0` and preserve historical tags.
 
 1. Preserve unrelated files and all state. Update `VERSION`, `guard.py`, the
    `media-manager` image tag in `compose.yaml`, and the dated Added/Changed/Fixed

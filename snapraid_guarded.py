@@ -623,7 +623,12 @@ def guarded_lock(path: Path, audit=None):
             raise GuardedError(str(error)) from error
         if audit:
             audit.write(f'PASS lock {path} uid={info.st_uid} mode={stat.S_IMODE(info.st_mode):04o}')
-        yield stream.fileno()
+        from media_backup_retention import retention_hold
+        try:
+            with retention_hold() if path == LOCK else nullcontext():
+                yield stream.fileno()
+        except AdmissionError as error:
+            raise GuardedError(str(error)) from error
     finally:
         stream.close()
 
